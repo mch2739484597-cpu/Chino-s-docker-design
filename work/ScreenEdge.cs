@@ -31,22 +31,40 @@ internal sealed class ScreenEdge : IDisposable {
     [DllImport("user32.dll")]static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")]static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")]static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")]static extern int GetWindowRgnBox(IntPtr h,out Desktop.Rect bounds);
     readonly MoveEvent moveCallback;
     IntPtr moveHook,moving,lastFixed;
     System.Drawing.Rectangle startBounds,lastOverlap;
+    readonly int ownPid=System.Diagnostics.Process.GetCurrentProcess().Id;
+    bool ApplicationOnBarMonitor(IntPtr h){
+        int pid;
+        if(h==IntPtr.Zero||!Desktop.IsWindowVisible(h)||Desktop.IsIconic(h)||
+           Desktop.GetWindowThreadProcessId(h,out pid)==0||pid==ownPid||!System.Windows.Forms.Screen.FromHandle(h).Primary)return false;
+        var name=new System.Text.StringBuilder(80);Desktop.GetClassName(h,name,name.Capacity);
+        string cls=name.ToString();
+        return cls!="Progman"&&cls!="WorkerW"&&!cls.StartsWith("Shell_",StringComparison.Ordinal)&&
+               (Desktop.GetWindowLong(h,-20)&(0x80|0x08000000))==0;
+    }
+    internal bool OverlapsBar(IntPtr h){
+        if(!ApplicationOnBarMonitor(h))return false;
+        var bar=reserved;
+        if((!registered||bar.Bottom<=bar.Top||modeSettling)&&!Desktop.GetWindowRect(source.Handle,out bar))return false;
+        var frame=WindowFrame.DisplayBounds(h);
+        return frame.Right>bar.Left&&frame.Left<bar.Right&&frame.Top<bar.Bottom&&frame.Bottom>bar.Top;
+    }
     bool CaptionWindow(IntPtr h){
-        if(h==IntPtr.Zero||h!=Desktop.GetForegroundWindow()||!Desktop.IsWindowVisible(h)||Desktop.IsIconic(h))return false;
+        if(!ApplicationOnBarMonitor(h)||FullscreenSession.NativePresentation(h)||DesktopIcons.Exclusive(h))return false;
         int style=Desktop.GetWindowLong(h,-16);
         bool caption=(style&0xc00000)==0xc00000;
         bool customFrame=(style&0x40000)!=0&&(Desktop.GetWindowLong(h,-20)&0x80)==0;
-        return (style&0x40000000)==0&&(caption||customFrame)&&System.Windows.Forms.Screen.FromHandle(h).Primary&&!DesktopIcons.Fullscreen(h);
+        return (style&0x40000000)==0&&(caption||customFrame)&&(IsZoomed(h)||!DesktopIcons.Fullscreen(h));
     }
     void MoveChanged(IntPtr hook,uint kind,IntPtr h,int obj,int child,uint thread,uint time){
         if(disposed)return;
         if(kind==10){moving=h;startBounds=WindowFrame.DisplayBounds(h);return;}
         if(moving!=h)return;
         moving=IntPtr.Zero;lastFixed=IntPtr.Zero;
-        if(!CaptionWindow(h)||!registered||IsZoomed(h))return;
+        if(h!=Desktop.GetForegroundWindow()||!CaptionWindow(h)||!registered||IsZoomed(h))return;
         var p=System.Windows.Forms.Cursor.Position;
         var bounds=WindowFrame.DisplayBounds(h);
         if(bounds.Size==startBounds.Size&&bounds.Location!=startBounds.Location&&p.X>=reserved.Left&&p.X<reserved.Right&&
@@ -55,22 +73,43 @@ internal sealed class ScreenEdge : IDisposable {
         }
         ProtectCaption(h);
     }
+    int lastAttempt,modeChanged;
+    bool retryUsed;
+    bool modeSettling;
     void ProtectCaption(IntPtr h){
-        if(moving!=IntPtr.Zero||GetAsyncKeyState(1)<0||!CaptionWindow(h))return;
+        if(modeSettling||moving!=IntPtr.Zero||GetAsyncKeyState(1)<0||!CaptionWindow(h))return;
         var frame=WindowFrame.DisplayBounds(h);
         if(frame.IsEmpty||frame.Top>=reserved.Bottom||frame.Bottom<=reserved.Top){lastFixed=IntPtr.Zero;return;}
-        if(lastFixed==h&&frame==lastOverlap)return;
+        int now=Environment.TickCount;
+        if(lastFixed==h&&frame==lastOverlap){
+            if(retryUsed||unchecked((uint)(now-lastAttempt))<1200)return;
+            retryUsed=true;
+        }else retryUsed=false;
         Desktop.Rect r;if(!Desktop.GetWindowRect(h,out r))return;
         int delta=reserved.Bottom-frame.Top;
-        lastFixed=h;lastOverlap=frame;
-        int height=r.Bottom-r.Top;
-        if(IsZoomed(h))height=Math.Max(1,height-delta);
-        SetWindowPos(h,IntPtr.Zero,r.Left,r.Top+delta,r.Right-r.Left,height,0x4014);
+        lastFixed=h;lastOverlap=frame;lastAttempt=now;
+        // Do not post a size sampled before the client finished its own layout.
+        // Only maximized, resizable desktop windows need their bottom edge preserved.
+        if(IsZoomed(h)){
+            Desktop.Rect clip;
+            if((Desktop.GetWindowLong(h,-16)&0x40000)==0||GetWindowRgnBox(h,out clip)!=0)return;
+            if(frame.Height<=delta)return;
+            SetWindowPos(h,IntPtr.Zero,r.Left,r.Top+delta,r.Right-r.Left,r.Bottom-r.Top-delta,0x4014);
+        }else SetWindowPos(h,IntPtr.Zero,r.Left,r.Top+delta,0,0,0x4015);
     }
     internal void Align(){
         Desktop.Rect actual;
-        if(!top||disposed||!registered||reserved.Bottom<=reserved.Top||Desktop.IsIconic(source.Handle)||
+        if(!top||disposed||!registered||Desktop.IsIconic(source.Handle)||
            !Desktop.GetWindowRect(source.Handle,out actual))return;
+        if(modeSettling){
+            var front=Desktop.GetForegroundWindow();
+            if(FullscreenSession.NativePresentation(front)&&DesktopIcons.Fullscreen(front)){
+                modeChanged=Environment.TickCount;return;
+            }
+            if(unchecked((uint)(Environment.TickCount-modeChanged))<600)return;
+            modeSettling=false;Layout();return;
+        }
+        if(reserved.Bottom<=reserved.Top)return;
         ProtectCaption(Desktop.GetForegroundWindow());
         if(actual.Left!=reserved.Left||actual.Top!=reserved.Top||actual.Right!=reserved.Right||actual.Bottom!=reserved.Bottom)
             SetWindowPos(source.Handle,IntPtr.Zero,reserved.Left,reserved.Top,reserved.Right-reserved.Left,reserved.Bottom-reserved.Top,0x214);
@@ -83,7 +122,11 @@ internal sealed class ScreenEdge : IDisposable {
     }
     void Register(){var d=DataFor();registered=SHAppBarMessage(0,ref d)!=UIntPtr.Zero;if(registered)Layout();}
     void Layout(){
-        if(disposed||!registered)return;
+        if(disposed||!registered||modeSettling)return;
+        var front=Desktop.GetForegroundWindow();
+        if(top&&FullscreenSession.NativePresentation(front)&&DesktopIcons.Fullscreen(front)){
+            modeSettling=true;modeChanged=Environment.TickCount;return;
+        }
         var bounds=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
         var scale=source.CompositionTarget.TransformToDevice;
         int thickness=(int)Math.Ceiling((top?34:76)*scale.M22);
@@ -101,6 +144,9 @@ internal sealed class ScreenEdge : IDisposable {
     }
     IntPtr Message(IntPtr h,int msg,IntPtr wp,IntPtr lp,ref bool handled){
         if((uint)msg==restart){registered=false;window.Dispatcher.BeginInvoke(new Action(()=>{if(!disposed)Register();}));}
+        if(msg==126||msg==736){
+            modeSettling=true;modeChanged=Environment.TickCount;lastFixed=IntPtr.Zero;
+        }
         if(!pending && (msg==Changed&&wp.ToInt32()==1 || msg==126 || msg==736)){
             pending=true;window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{Layout();pending=false;}));
         }

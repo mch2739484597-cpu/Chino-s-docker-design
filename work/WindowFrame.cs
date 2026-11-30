@@ -20,10 +20,12 @@ internal sealed class WindowFrame {
     internal readonly byte[] Pixels;
     internal readonly Rectangle Bounds;
     internal readonly Size Texture;
+    readonly Rectangle displayAtCapture;
     internal readonly int CapturedAt=Environment.TickCount;
     internal readonly int ProcessId;
     internal readonly uint ThreadId;
-    WindowFrame(byte[] pixels, Rectangle bounds,Size texture,int pid,uint tid) {
+    WindowFrame(byte[] pixels, Rectangle bounds,Size texture,int pid,uint tid,Rectangle? display=null) {
+        displayAtCapture=display??System.Windows.Forms.Screen.FromRectangle(bounds).Bounds;
         Pixels=pixels; Bounds=bounds;Texture=texture; ProcessId=pid; ThreadId=tid;
     }
     internal bool Valid(IntPtr h) {return SameWindow(h)&&Allowed(h);}
@@ -33,6 +35,9 @@ internal sealed class WindowFrame {
     }
     internal static bool Allowed(IntPtr h) {
         uint affinity;return !GetWindowDisplayAffinity(h,out affinity)||affinity==0;
+    }
+    internal bool SameDisplayLayout(IntPtr h){
+        return System.Windows.Forms.Screen.FromHandle(h).Bounds==displayAtCapture;
     }
     internal bool HasCurrentBounds(IntPtr h){
         var rect=DisplayBounds(h);
@@ -50,7 +55,7 @@ internal sealed class WindowFrame {
             int from=((y*Texture.Height/height)*Texture.Width+x*Texture.Width/width)*4,to=(y*width+x)*4;
             pixels[to]=Pixels[from];pixels[to+1]=Pixels[from+1];pixels[to+2]=Pixels[from+2];
         }
-        return new WindowFrame(pixels,Bounds,new Size(width,height),ProcessId,ThreadId);
+        return new WindowFrame(pixels,Bounds,new Size(width,height),ProcessId,ThreadId,displayAtCapture);
     }
     [StructLayout(LayoutKind.Sequential)]struct Placement{
         public int Size,Flags,Show;public System.Drawing.Point Min,Max;public Desktop.Rect Normal;

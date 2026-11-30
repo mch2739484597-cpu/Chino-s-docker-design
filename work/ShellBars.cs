@@ -127,7 +127,7 @@ internal sealed class ShellBars : Window {
             cmd.Click+=(s,e)=>run();ContextMenu.Items.Add(cmd);
         }
         ContextMenuOpening+=(s,e)=>Dismiss();
-        this.closeLauncher=closeLauncher;Closed+=(s,e)=>{ReleasePreparation();ClearTrayGlass();};
+        this.closeLauncher=closeLauncher;Closed+=(s,e)=>{StopClassicTrayTracking();ReleasePreparation();ClearTrayGlass();};
         SourceInitialized+=(s,e)=>{barHandle=new WindowInteropHelper(this).Handle;HwndSource.FromHwnd(barHandle).AddHook(NoActivateOnClick);};
         Title="Chino Docker design 状态栏";Left=0;Top=0;Width=SystemParameters.PrimaryScreenWidth;Height=34;WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;ShowInTaskbar=false;Topmost=false;ShowActivated=false;ResizeMode=ResizeMode.NoResize;
         var layout=new Grid();row.HorizontalAlignment=HorizontalAlignment.Right;layout.Children.Add(row);
@@ -304,13 +304,17 @@ internal sealed class ShellBars : Window {
             try{var root=AutomationElement.FromHandle(FindWindow("Shell_TrayWnd",null));
                 var filter=new OrCondition(new PropertyCondition(AutomationElement.ClassNameProperty,"SystemTray.NormalButton"),
                     new PropertyCondition(AutomationElement.AutomationIdProperty,"NotifyItemIcon"));
-                var legacy=FindWindowEx(FindWindow("Shell_TrayWnd",null),IntPtr.Zero,"TrayNotifyWnd",null);
+                var taskbar=FindWindow("Shell_TrayWnd",null);
+                var legacy=taskbar==IntPtr.Zero?IntPtr.Zero:FindWindowEx(taskbar,IntPtr.Zero,"TrayNotifyWnd",null);
                 var all=root.FindAll(TreeScope.Descendants,filter).Cast<AutomationElement>();
                 if(legacy!=IntPtr.Zero)all=all.Concat(AutomationElement.FromHandle(legacy).FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button)).Cast<AutomationElement>());
                 foreach(AutomationElement el in all){var prop=el.Current;
+                    if(prop.AutomationId=="SystemTrayIcon"||legacy!=IntPtr.Zero&&IsChevron(el)){
+                        if(IsChevron(el))more=el;
+                        continue;
+                    }
                     if(prop.AutomationId=="NotifyItemIcon"||prop.AutomationId!="SystemTrayIcon"&&(prop.ClassName=="SystemTray.NormalButton"||legacy!=IntPtr.Zero)){string name=prop.Name.Split('\n')[0].Trim();if(name.Length>0)found[name]=el;}
-                    if(prop.AutomationId=="SystemTrayIcon" && (prop.Name.Contains("隐藏")||prop.Name.IndexOf("hidden",StringComparison.OrdinalIgnoreCase)>=0))more=el;
                 }
                 complete=true;
             }catch(Exception){}
@@ -404,7 +408,7 @@ internal sealed class ShellBars : Window {
     }
     void SetTrayIntent(bool show){
         if(wantTray==show)return;
-        wantTray=show;if(!show)ClosePrinterTile();
+        wantTray=show;if(!show){StopClassicTrayTracking();ClosePrinterTile();}
         double angle=show?180:0;
         var duration=TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?165:0);
         trayArrow.BeginAnimation(RotateTransform.AngleProperty,new System.Windows.Media.Animation.DoubleAnimation(trayArrow.Angle,angle,duration));
@@ -454,13 +458,44 @@ internal sealed class ShellBars : Window {
             }
         }
     }
+    IntPtr classicTray;
+    System.Windows.Threading.DispatcherTimer classicPositionTimer;
+    internal static bool IsClassicTray(IntPtr handle){
+        var name=new System.Text.StringBuilder(64);
+        return Desktop.GetClassName(handle,name,name.Capacity)>0&&name.ToString()=="NotifyIconOverflowWindow";
+    }
+    void StopClassicTrayTracking(){
+        if(classicPositionTimer!=null)classicPositionTimer.Stop();
+        classicTray=IntPtr.Zero;
+    }
+    void TrackClassicTray(IntPtr w){
+        classicTray=w;
+        if(classicPositionTimer==null){
+            classicPositionTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(90)};
+            classicPositionTimer.Tick+=(s,e)=>PositionClassicTray();
+        }
+        PositionClassicTray();
+        classicPositionTimer.Start();
+    }
+    void PositionClassicTray(){
+        Desktop.Rect rect;
+        if(!wantTray||!IsVisible||classicTray==IntPtr.Zero||!Desktop.IsWindowVisible(classicTray)||
+           !IsClassicTray(classicTray)||!Desktop.GetWindowRect(classicTray,out rect)){
+            StopClassicTrayTracking();return;
+        }
+        var dest=TrayGlass.Destination(this,rect.Right-rect.Left,rect.Bottom-rect.Top);
+        if(rect.Left!=dest.Left||rect.Top!=dest.Top)
+            SetWindowPos(classicTray,IntPtr.Zero,dest.Left,dest.Top,0,0,0x4415u); // Skip Explorer's taskbar-edge WM_WINDOWPOSCHANGING adjustment.
+        if(trayGlass!=null)trayGlass.UpdateClassicBounds(classicTray,dest);
+    }
     async Task PresentTray(int request){
         PrepareCurrentTray();
         var w=preparingTray;Desktop.Rect r;
         if(w==IntPtr.Zero||!Desktop.GetWindowRect(w,out r)||r.Right<=r.Left||r.Bottom<=r.Top){OfferTrayRetry();return;}
         var glass=trayGlass;
         var dest=glass.Destination(r.Right-r.Left,r.Bottom-r.Top);
-        SetWindowPos(w,IntPtr.Zero,dest.X,dest.Y,0,0,0x4015u);
+        if(IsClassicTray(w))TrackClassicTray(w);
+        else SetWindowPos(w,IntPtr.Zero,dest.X,dest.Y,0,0,0x4015u);
         var clock=Stopwatch.StartNew();
         while(CurrentTrayRequest(request)&&Desktop.IsWindowVisible(w)&&Desktop.GetWindowRect(w,out r)&&
             (r.Left!=dest.X||r.Top!=dest.Y)&&clock.ElapsedMilliseconds<500)await Task.Delay(12);

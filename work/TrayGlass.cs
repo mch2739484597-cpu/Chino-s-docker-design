@@ -149,8 +149,14 @@ internal sealed class TrayGlass : IDisposable {
         timer.Tick+=(s,e)=>Tick();
     }
     internal Drawing.Rectangle Destination(int width,int height){
+        return Destination(owner,width,height);
+    }
+    internal static Drawing.Rectangle Destination(Window owner,int width,int height){
         var p=owner.PointToScreen(new Point(owner.ActualWidth-6,owner.ActualHeight+5));
-        return new Drawing.Rectangle((int)p.X-width,(int)p.Y,width,height);
+        var monitor=System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(owner).Handle).Bounds;
+        int left=Math.Max(monitor.Left,Math.Min((int)p.X-width,monitor.Right-width));
+        int top=Math.Max(monitor.Top,Math.Min((int)p.Y,monitor.Bottom-height));
+        return new Drawing.Rectangle(left,top,width,height);
     }
     void View(Drawing.Rectangle rect){
         if(window==null){
@@ -179,6 +185,11 @@ internal sealed class TrayGlass : IDisposable {
     internal void Retry(Action retry){
         if(frame==null)View(Destination((int)(165*dpi),(int)(52*dpi)));
         frame.Child=QuickControls.ActionButton("重新读取托盘图标",retry);Reveal();
+    }
+    internal void UpdateClassicBounds(IntPtr native,Drawing.Rectangle rect){
+        if(tray!=native||rect==bounds||!Active)return;
+        bounds=rect;pending=null;last=null;nextScan=0;
+        if(frame!=null)View(rect);
     }
     internal void Start(IntPtr native,Drawing.Rectangle rect){
         tray=native;bounds=rect;age.Restart();timer.Start();Tick();
@@ -211,17 +222,24 @@ internal sealed class TrayGlass : IDisposable {
     }
     static Frame Read(IntPtr tray,Drawing.Rectangle bounds,Frame reusable){
         Desktop.Rect at;if(!ValidSize(bounds)||!Desktop.GetWindowRect(tray,out at)||at.Left!=bounds.Left||at.Top!=bounds.Top)return null;
+        bool classic=ShellBars.IsClassicTray(tray);
         var boxes=new List<Drawing.Rectangle>();
         var identity=new System.Text.StringBuilder().Append(bounds.Size);
         var request=new CacheRequest();request.Add(AutomationElement.NameProperty);request.Add(AutomationElement.BoundingRectangleProperty);request.Add(AutomationElement.ControlTypeProperty);
         using(request.Activate()){
             var nodes=AutomationElement.FromHandle(tray).FindAll(TreeScope.Descendants,System.Windows.Automation.Condition.TrueCondition);
             foreach(AutomationElement node in nodes){
-                if(node.Cached.ControlType!=ControlType.Image){identity.Append('|').Append(node.Cached.Name);continue;}
+                bool button=classic&&node.Cached.ControlType==ControlType.Button;
+                if(!(classic?button:node.Cached.ControlType==ControlType.Image)){identity.Append('|').Append(node.Cached.Name);continue;}
                 identity.Append("|icon:").Append(node.Cached.Name);
                 var b=node.Cached.BoundingRectangle;
                 if(b.IsEmpty || b.Width<=0)continue;
                 var r=Drawing.Rectangle.FromLTRB((int)Math.Floor(b.Left)-bounds.Left-1,(int)Math.Floor(b.Top)-bounds.Top-1,(int)Math.Ceiling(b.Right)-bounds.Left+1,(int)Math.Ceiling(b.Bottom)-bounds.Top+1);
+                if(button){
+                    // Classic toolbar accessibility exposes whole button cells.
+                    int side=Math.Min(Math.Min(r.Width,r.Height),Math.Max(8,(int)Math.Round(20*Desktop.WindowDpi(tray)/96.0)));
+                    r=new Drawing.Rectangle(r.X+(r.Width-side)/2,r.Y+(r.Height-side)/2,side,side);
+                }
                 if(!new Drawing.Rectangle(Drawing.Point.Empty,bounds.Size).Contains(r))return null;
                 boxes.Add(r);
             }
@@ -273,8 +291,9 @@ internal sealed class TrayGlass : IDisposable {
         busy=true;
         try{
             var reusable=first&&cachedTray==tray?cache:null;
-            var candidate=await Task.Run(()=>Read(tray,bounds,reusable));
-            if(closing||disposed)return;
+            var captureBounds=bounds;
+            var candidate=await Task.Run(()=>Read(tray,captureBounds,reusable));
+            if(closing||disposed||bounds!=captureBounds)return;
             if(candidate!=null && (candidate==reusable||candidate.Agrees(pending))){
                 last=candidate;Remember(tray,candidate);View(bounds);frame.Child=grid;art.Source=candidate.Image;
                 if(first){Reveal();SetWindowLong(Handle,-20,Desktop.GetWindowLong(Handle,-20)|0x20);}

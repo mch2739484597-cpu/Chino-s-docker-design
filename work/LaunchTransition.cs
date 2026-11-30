@@ -23,7 +23,6 @@ internal sealed class LaunchTransition : IDisposable {
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr w,int attr,ref int value,int size);
     [DllImport("gdi32.dll")]static extern IntPtr CreateRectRgn(int left,int top,int right,int bottom);
     [DllImport("gdi32.dll")]static extern bool DeleteObject(IntPtr obj);
-    [DllImport("gdi32.dll")]static extern int GetRgnBox(IntPtr region,out Desktop.Rect bounds);
     [DllImport("user32.dll")]static extern int GetWindowRgn(IntPtr window,IntPtr region);
     [DllImport("user32.dll")]static extern int SetWindowRgn(IntPtr window,IntPtr region,bool redraw);
     static readonly int ownPid=Process.GetCurrentProcess().Id;
@@ -108,14 +107,11 @@ internal sealed class LaunchTransition : IDisposable {
     static bool ClipUntilReady(IntPtr w){
         var region=CreateRectRgn(0,0,0,0);if(region==IntPtr.Zero)return false;
         try{
-            int kind=GetWindowRgn(w,region);if(kind!=0&&kind!=2)return false;
+            // A launcher can rebuild its own region when the game releases the display.
+            // A saved rectangle would clip the resized client on restoration.
+            if(GetWindowRgn(w,region)!=0)return false;
             if(!SetProp(w,Owner,new IntPtr(ownPid)))return false;
-            if(kind==2){
-                Desktop.Rect r;GetRgnBox(region,out r);
-                SetProp(w,Owner+"L",new IntPtr(r.Left));SetProp(w,Owner+"T",new IntPtr(r.Top));
-                SetProp(w,Owner+"R",new IntPtr(r.Right));SetProp(w,Owner+"B",new IntPtr(r.Bottom));
-            }
-            SetProp(w,Owner+"Region",new IntPtr(kind==2?2:1));
+            if(!SetProp(w,Owner+"Region",new IntPtr(1))){RemoveProp(w,Owner);return false;}
             var empty=CreateRectRgn(0,0,0,0);
             if(empty!=IntPtr.Zero){
                 if(SetWindowRgn(w,empty,true)!=0)return true;
@@ -143,7 +139,7 @@ internal sealed class LaunchTransition : IDisposable {
         return GetLayeredWindowAttributes(w,out key,out alpha,out flags)&&(flags&2)!=0&&alpha<=1;
     }
     bool Hold(IntPtr w){
-        if(!WindowFrame.Allowed(w)||GetProp(w,Owner)!=IntPtr.Zero)return false;
+        if(FullscreenSession.NativePresentation(w)||DesktopIcons.Fullscreen(w)||!WindowFrame.Allowed(w)||GetProp(w,Owner)!=IntPtr.Zero)return false;
         // WinEvent delivery is asynchronous. Even CREATE can arrive after ShowWindow.
         if(requireUnshown&&!Unshown(w))return false;
         // Cloaking preserves the application's rendering surface. A show or
@@ -273,6 +269,9 @@ internal sealed class LaunchTransition : IDisposable {
     internal IntPtr HeldWindow{get{lock(gate)return held;}}
     internal async Task Expand(IntPtr w,Func<bool> current,Action activate,int captureMs=5000,WindowFrame cached=null){
         if(closed||!current())return;
+        if(FullscreenSession.NativePresentation(w)||DesktopIcons.Fullscreen(w)){
+            DropBackdrop();Release();activate();return;
+        }
         if(!Covered(w)&&HeldWindow==w&&StillMasked(w)){
             // A slow broker or a window opening on another monitor can outlive
             // the initial cover. The staged HWND is still invisible at this point.

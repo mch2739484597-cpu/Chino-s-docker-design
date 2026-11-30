@@ -85,7 +85,7 @@ internal sealed class WindowEvents : IDisposable {
         Remember(front,true,true,true);
     }
     internal async void Remember(IntPtr h,bool refresh=false,bool pressedWindow=false,bool preferVisible=false){
-        if(disposed||h==IntPtr.Zero||(effect!=null&&effect.Window==h)||!DockSettings.AnimationsEnabled||
+        if(disposed||h==IntPtr.Zero||FullscreenSession.NativePresentation(h)||(effect!=null&&effect.Window==h)||!DockSettings.AnimationsEnabled||
            Desktop.IsIconic(h)||capturing.ContainsKey(h)||(!pressedWindow&&capturing.Count>=2))return;
         int pid;if(Desktop.GetWindowThreadProcessId(h,out pid)==0||pid==ownPid||(Desktop.GetWindowLong(h,-20)&0x80)!=0)return;
         var name=new StringBuilder(80);Desktop.GetWindowText(h,name,80);
@@ -274,7 +274,7 @@ internal sealed class WindowEvents : IDisposable {
         // Minimized GPU windows can return a plausible caption over an empty client.
         var frame=Frame(h);
         bool minimized=Collapsed(h);
-        if(minimized&&frame!=null&&frame.Texture==frame.Bounds.Size){
+        if(minimized&&frame!=null&&frame.Texture==frame.Bounds.Size&&frame.SameDisplayLayout(h)){
             if(!WindowIdentity.AcceptsWindowCommands(h)){
                 if(Start(h,frame,true,null,()=>RestoreBehindFinalFrame(frame,activate)))return;
             }else if(SuppressNative(h,frame)){
@@ -284,7 +284,7 @@ internal sealed class WindowEvents : IDisposable {
         activate();RunMinimizes();
     }
     bool Start(IntPtr h,WindowFrame frame,bool reverse,Action visibleAction,Action expandedAction,System.Drawing.Point? origin=null){
-        if(!DockSettings.AnimationsEnabled||frame==null)return false;
+        if(!DockSettings.AnimationsEnabled||frame==null||!frame.SameDisplayLayout(h)||FullscreenSession.NativePresentation(h))return false;
         if(!MinimizeEffect.Ready){MinimizeEffect.Warm();return false;}
         var screen=System.Windows.Forms.Screen.FromRectangle(frame.Bounds).Bounds;
         var dock=origin??destination(h,true);
@@ -313,13 +313,17 @@ internal sealed class WindowEvents : IDisposable {
         try{await instance.Play(frame,dock,deferMinimize?prepared:null,expanded);}catch(Exception ex){Debug.WriteLine(ex);}
         if(disposed||effect!=instance)return;
         // The command must still complete if the GPU could not create a surface.
-        Handoff(instance,frame,false);ReleaseBackdrop();Handoff(instance,frame,true);
-        playingMinimize=null;effect=null;RunMinimizes();
+        try{Handoff(instance,frame,false);Handoff(instance,frame,true);}
+        finally{
+            // The fallback restore can itself create a final-frame backdrop.
+            // Release it after both handoffs, including a failed GPU presentation.
+            ReleaseBackdrop();playingMinimize=null;effect=null;RunMinimizes();
+        }
     }
     internal async void ObserveNativeMinimize(IntPtr h){
         int pressTime;
         bool clicked=captionTimes.TryGetValue(h,out pressTime)&&unchecked((uint)(Environment.TickCount-pressTime))<1200;
-        if((!clicked&&WindowIdentity.AcceptsWindowCommands(h))||observedMinimized.Contains(h)||playingMinimize!=null&&playingMinimize.Window==h||waiting.Any(c=>c.Window==h)||!observing.Add(h))return;
+        if(FullscreenSession.NativePresentation(h)||(!clicked&&WindowIdentity.AcceptsWindowCommands(h))||observedMinimized.Contains(h)||playingMinimize!=null&&playingMinimize.Window==h||waiting.Any(c=>c.Window==h)||!observing.Add(h))return;
         try{
             var frame=Frame(h);
             for(int i=0;i<28&&!Collapsed(h);i++)await Task.Delay(12);

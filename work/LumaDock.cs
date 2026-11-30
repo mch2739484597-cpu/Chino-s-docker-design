@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.1.25.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.1.27.0")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -680,7 +680,7 @@ internal sealed partial class Dock : Window {
     }
     async void MinimizeFromDock(IntPtr h){
         if(WindowIdentity.AcceptsWindowCommands(h)){
-            if(windowEvents!=null)windowEvents.Minimize(h);else Desktop.ShowWindowAsync(h,6);
+            if(windowEvents!=null&&!FullscreenSession.NativePresentation(h))windowEvents.Minimize(h);else Desktop.ShowWindowAsync(h,6);
             return;
         }
         if(windowEvents!=null)windowEvents.CaptionInput(h,true);
@@ -706,7 +706,7 @@ internal sealed partial class Dock : Window {
             return request==selection&&!closing&&(front==original||front==h||GetAncestor(front,3)==h);
         };
         Action activate=()=>{if(request==selection&&!closing)RestoreAndRaise(h,request);};
-        if(windowEvents==null)activate();
+        if(windowEvents==null||FullscreenSession.NativePresentation(h))activate();
         else if(!Desktop.IsWindowVisible(h))windowEvents.Restore(h,activate);
         else if(!Desktop.IsIconic(h) && Desktop.GetForegroundWindow()!=h && IsCovered(h))
             await windowEvents.Opened(h,current,activate,origin);
@@ -864,14 +864,20 @@ internal sealed partial class Dock : Window {
             window.BeginAnimation(Window.TopProperty,new DoubleAnimation(start,destination,TimeSpan.FromMilliseconds(170)){
                 EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop});
     }
+    static void YieldBarWindow(Window window,bool yield){
+        if(window==null)return;
+        double opacity=yield?0:1;
+        if(window.Opacity!=opacity)window.Opacity=opacity;
+        if(window.IsHitTestVisible==yield)window.IsHitTestVisible=!yield;
+    }
     IntPtr fullscreenWindow;
     bool atBottomEdge;
     void TrackEdge(){
         if(closing)return;
+        var foreground=Desktop.GetForegroundWindow();
+        if(!preview){DesktopIcons.RefreshGameState(foreground);FullscreenSession.Observe(foreground);}
         if(windowEvents!=null)windowEvents.CheckProtectedWindow();
         if(upperEdge!=null)upperEdge.Align();
-        var foreground=Desktop.GetForegroundWindow();
-        if(!preview)DesktopIcons.RefreshGameState(foreground);
         bool large=LargeApplication();
         maximized=large;
         var mouse=System.Windows.Forms.Cursor.Position;
@@ -881,6 +887,12 @@ internal sealed partial class Dock : Window {
             screen.Top+(status==null?34:status.Height)*VisualTreeHelper.GetDpi(this).DpiScaleY-2;
         var fullscreen=large&&DesktopIcons.Fullscreen(foreground)?foreground:IntPtr.Zero;
         UpdateBar(large,coversTop,fullscreen!=IntPtr.Zero,mouse,screen);
+        // An app can enforce its own bounds or run at a higher integrity level.
+        // Let the actual title buttons receive input while it occupies the reservation.
+        bool yieldBar=(upperEdge!=null&&upperEdge.OverlapsBar(foreground)||
+            fullscreen!=IntPtr.Zero&&FullscreenSession.NativePresentation(foreground))&&
+            launcher==null&&(status==null||!status.PanelOpen);
+        YieldBarWindow(status,yieldBar);YieldBarWindow(island,yieldBar);
         if(!Enabled(DockFeature.Dock))return;
         bool bottom=screen.Contains(mouse)&&mouse.Y>=screen.Bottom-2;
         bool enteringFullscreen=fullscreen!=IntPtr.Zero&&fullscreen!=fullscreenWindow;
@@ -967,7 +979,7 @@ internal sealed partial class Dock : Window {
     }
     async void RestorePinned(Entry item,System.Drawing.Point origin,int captureMs=5000){
         int request=++selection;
-        if(windowEvents==null||!DockSettings.AnimationsEnabled){RestoreAndRaise(item.Handle,request);return;}
+        if(windowEvents==null||!DockSettings.AnimationsEnabled||FullscreenSession.NativePresentation(item.Handle)){RestoreAndRaise(item.Handle,request);return;}
         windowEvents.Cancel();
         var stage=new LaunchTransition(item.LaunchPath,origin,new HashSet<IntPtr>(),w=>w==item.Handle,mayStage:guardReady,requireUnshown:true);
         TrackLaunch(stage,item.Handle);

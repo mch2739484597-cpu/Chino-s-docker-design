@@ -65,6 +65,10 @@ internal sealed class DesktopShortcutArrows : IDisposable {
     // The Shell image factory returns straight BGRA. A layered window with
     // AC_SRC_ALPHA expects premultiplied BGRA, even for fully transparent pixels.
     static IntPtr CreateBadgeBitmap(IntPtr dc,IntPtr image,int size,int badge,out byte[] pixels){
+        byte[] icon=ReadIcon(dc,image,size);
+        return CropBadge(dc,icon,size,badge,out pixels);
+    }
+    static byte[] ReadIcon(IntPtr dc,IntPtr image,int size){
         NativeBitmap source;
         if(GetBitmap(image,Marshal.SizeOf(typeof(NativeBitmap)),out source)==0||
            source.Width!=size||source.Height!=size||source.Depth!=32)
@@ -77,6 +81,11 @@ internal sealed class DesktopShortcutArrows : IDisposable {
         bool visible=false;
         for(int i=3;i<icon.Length;i+=4)if(icon[i]!=0){visible=true;break;}
         if(!visible)throw new InvalidOperationException("快捷方式图标尚未就绪。");
+        return icon;
+    }
+    static IntPtr CropBadge(IntPtr dc,byte[] icon,int size,int badge,out byte[] pixels){
+        var info=new BitmapInfoHeader{Size=(uint)Marshal.SizeOf(typeof(BitmapInfoHeader)),
+            Planes=1,BitCount=32};
         pixels=new byte[badge*badge*4];
         for(int y=0;y<badge;y++)
             Buffer.BlockCopy(icon,(size-badge+y)*size*4,pixels,y*badge*4,badge*4);
@@ -149,11 +158,12 @@ internal sealed class DesktopShortcutArrows : IDisposable {
     sealed class Corner:Forms.NativeWindow,IDisposable{
         internal Rectangle Bounds;
         internal readonly int IconSize;
+        internal readonly Point ImageOffset;
         internal IntPtr Mask;
         IntPtr patchBitmap;
         SolidCorner solid;
         internal bool Valid{get{return IsWindow(Handle)&&solid!=null&&IsWindow(solid.Handle);}}
-        internal Corner(IntPtr list,IntPtr parent,string file,int size,int badge){
+        internal Corner(IntPtr list,IntPtr parent,string file,int size,int badge,Point expected,DesktopIconFrame frame,int radius){
             IconSize=size;IImageFactory item;Guid iid=typeof(IImageFactory).GUID;
             Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(file,IntPtr.Zero,ref iid,out item));
             IntPtr bitmap=IntPtr.Zero,dc=IntPtr.Zero,old=IntPtr.Zero;
@@ -163,7 +173,15 @@ internal sealed class DesktopShortcutArrows : IDisposable {
                 dc=CreateCompatibleDC(IntPtr.Zero);
                 if(dc==IntPtr.Zero)throw new InvalidOperationException("无法读取图标位图。");
                 byte[] pixels;
-                patchBitmap=CreateBadgeBitmap(dc,bitmap,size,badge,out pixels);
+                if(frame==null)patchBitmap=CreateBadgeBitmap(dc,bitmap,size,badge,out pixels);
+                else{
+                    byte[] icon=ReadIcon(dc,bitmap,size);
+                    Point actual;
+                    if(!frame.Locate(icon,size,badge,expected,radius,out actual))
+                        throw new InvalidOperationException("等待桌面绘制快捷方式图标。");
+                    ImageOffset=new Point(actual.X-expected.X,actual.Y-expected.Y);
+                    patchBitmap=CropBadge(dc,icon,size,badge,out pixels);
+                }
                 Mask=SolidRegion(pixels,badge);
                 old=SelectObject(dc,patchBitmap);
                 if(old==IntPtr.Zero)throw new InvalidOperationException("无法选择图标角标。");
@@ -309,6 +327,7 @@ internal sealed class DesktopShortcutArrows : IDisposable {
             }
         }finally{Clear();}
     }
+    static readonly bool classicDesktop=Environment.OSVersion.Version.Major==10&&Environment.OSVersion.Version.Build<22000;
     static int DesktopIconSize(){
         object shell=null,windows=null,desktop=null,view=null;
         try{
@@ -347,19 +366,26 @@ internal sealed class DesktopShortcutArrows : IDisposable {
         foreach(var key in corners.Keys.ToArray())if(!items.ContainsKey(key)||corners[key].IconSize!=size||!corners[key].Valid){
             corners[key].Dispose();corners.Remove(key);changed=true;
         }
+        DesktopIconFrame frame=null;
+        Desktop.Rect client;if(!GetClientRect(h,out client))return;
+        if(classicDesktop&&items.Keys.Any(key=>!corners.ContainsKey(key)))
+            try{frame=DesktopIconFrame.Capture(h,client.Right,client.Bottom);}
+            catch(ExternalException){frame=null;}
+        int radius=(int)Math.Ceiling(6*dpi);
         foreach(var entry in items){
+            var expected=entry.Value;expected.Y+=top;
             Corner c;if(!corners.TryGetValue(entry.Key,out c)){
-                try{c=new Corner(h,parent,entry.Key,size,badge);}catch(COMException){continue;}catch(InvalidOperationException){continue;}
+                if(classicDesktop&&frame==null)continue;
+                try{c=new Corner(h,parent,entry.Key,size,badge,expected,frame,radius);}catch(COMException){continue;}catch(InvalidOperationException){continue;}
                 corners.Add(entry.Key,c);changed=true;
             }
-            var point=entry.Value;point.Y+=top+size-badge;
+            var point=expected;var offset=c.ImageOffset;point.Offset(offset.X,offset.Y+size-badge);
             var rect=new Rectangle(point,new Size(badge,badge));
             if(rect!=c.Bounds)changed=true;
             if(!c.Place(h,parent,rect)){c.Dispose();corners.Remove(entry.Key);changed=true;}
         }
         if(corners.Count==0){Clear();return;}
         var screen=Point.Empty;ClientToScreen(h,ref screen);
-        Desktop.Rect client;if(!GetClientRect(h,out client))return;
         var extent=new Size(client.Right,client.Bottom);
         if(!changed&&screenOrigin==screen&&lastExtent==extent&&baseRegion!=IntPtr.Zero)return;
         lastExtent=extent;

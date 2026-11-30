@@ -70,10 +70,13 @@ internal sealed class DesktopIcons : IDisposable {
             }finally{System.Threading.Interlocked.Exchange(ref checkingGame,0);}
         });
     }
+    internal static bool Exclusive(IntPtr h){
+        return h!=IntPtr.Zero&&System.Threading.Interlocked.CompareExchange(ref exclusiveGame,IntPtr.Zero,IntPtr.Zero)==h&&h==Desktop.GetForegroundWindow();
+    }
     internal static bool Fullscreen(IntPtr h){
         Desktop.Rect r;
         if(h==IntPtr.Zero||DesktopRoot(h)||Class(h)=="Shell_TrayWnd"||!Desktop.GetWindowRect(h,out r))return false;
-        if(System.Threading.Interlocked.CompareExchange(ref exclusiveGame,IntPtr.Zero,IntPtr.Zero)==h&&(Desktop.GetWindowLong(h,-16)&0xc00000)!=0xc00000)return true;
+        if(Exclusive(h)||FullscreenSession.ForegroundGameCoversMonitor(h))return true;
         var b=System.Windows.Forms.Screen.FromHandle(h).Bounds;
         return (Desktop.GetWindowLong(h,-16)&0xc00000)!=0xc00000&&
             r.Left<=b.Left+1&&r.Right>=b.Right-1&&r.Top<=b.Top+1&&r.Bottom>=b.Bottom-1;
