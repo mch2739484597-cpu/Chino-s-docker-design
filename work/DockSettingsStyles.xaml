@@ -1,0 +1,41 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style TargetType="{x:Type CheckBox}">
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="Padding" Value="12,9"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type CheckBox}">
+          <Border x:Name="row" Padding="{TemplateBinding Padding}" Background="Transparent" CornerRadius="6" BorderThickness="1" BorderBrush="Transparent">
+            <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+              <Border x:Name="track" Grid.Column="1" Width="32" Height="18" CornerRadius="9" Margin="12,0,0,0" Background="#788596" VerticalAlignment="Center">
+                <Ellipse x:Name="thumb" Width="12" Height="12" Margin="3,0" HorizontalAlignment="Left" Fill="White"/>
+              </Border>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True"><Setter TargetName="track" Property="Background" Value="#455ABB"/><Setter TargetName="thumb" Property="HorizontalAlignment" Value="Right"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="row" Property="Background" Value="#F2F4FC"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="row" Property="BorderBrush" Value="#455ABB"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="row" Property="Opacity" Value="0.55"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style TargetType="{x:Type Button}">
+    <Setter Property="Background" Value="#F0F2FA"/><Setter Property="Foreground" Value="#303F65"/>
+    <Setter Property="BorderBrush" Value="#D6DCEC"/><Setter Property="Padding" Value="12,5"/><Setter Property="MinHeight" Value="30"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="{x:Type Button}">
+      <Border x:Name="surface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" CornerRadius="6">
+        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="surface" Property="BorderBrush" Value="#6479C9"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="surface" Property="Opacity" Value="0.76"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="surface" Property="BorderBrush" Value="#3547AD"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="surface" Property="Opacity" Value="0.55"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+</ResourceDictionary>

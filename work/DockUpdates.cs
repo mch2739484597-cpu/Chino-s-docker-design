@@ -25,7 +25,6 @@ internal static class DockUpdates {
         if(Option("Check",true)&&Source().Length!=0)await Check();
     }
     internal static void AddSettings(StackPanel rows,Window window){
-        rows.Children.Add(new TextBlock{Text="自动更新",FontSize=18,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,12,0,2)});
         var path=new TextBlock{Text=Source(),TextWrapping=TextWrapping.Wrap};
         var select=new Button{Content="选择可信更新文件夹…",HorizontalAlignment=HorizontalAlignment.Left};
         select.Click+=(s,e)=>{using(var pick=new System.Windows.Forms.FolderBrowserDialog{Description="选择发布者维护的目录。启用静默安装后将运行其中的新版本安装包。"}){
