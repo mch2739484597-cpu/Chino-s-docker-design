@@ -1,0 +1,38 @@
+<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
+    <Grid>
+        <Ellipse x:Name="Lens" StrokeThickness="1.5">
+            <Ellipse.Fill>
+                <LinearGradientBrush StartPoint="0.18,0" EndPoint="0.82,1">
+                    <GradientStop Offset="0" Color="#86EDF9FF"/>
+                    <GradientStop Offset="0.28" Color="#39748397"/>
+                    <GradientStop Offset="0.61" Color="#4C233448"/>
+                    <GradientStop Offset="1" Color="#74839BAB"/>
+                </LinearGradientBrush>
+            </Ellipse.Fill>
+            <Ellipse.Stroke>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0.85,1">
+                    <GradientStop Offset="0" Color="#F6FFFFFF"/>
+                    <GradientStop Offset="0.42" Color="#5DE4F8FF"/>
+                    <GradientStop Offset="0.68" Color="#3DA9C2D3"/>
+                    <GradientStop Offset="1" Color="#DDF8FFFF"/>
+                </LinearGradientBrush>
+            </Ellipse.Stroke>
+        </Ellipse>
+        <Ellipse Margin="2" IsHitTestVisible="False">
+            <Ellipse.Fill>
+                <RadialGradientBrush Center="0.3,0" GradientOrigin="0.3,0" RadiusX="0.62" RadiusY="0.21">
+                    <GradientStop Offset="0" Color="#84FFFFFF"/>
+                    <GradientStop Offset="1" Color="#00FFFFFF"/>
+                </RadialGradientBrush>
+            </Ellipse.Fill>
+        </Ellipse>
+        <Ellipse x:Name="Highlight" Fill="#24E5F8FF" Stroke="#D9F4FFFF" Opacity="0" IsHitTestVisible="False"/>
+        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+    </Grid>
+    <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Highlight" Property="Opacity" Value=".8"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Highlight" Property="Opacity" Value="1"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Lens" Property="Opacity" Value=".7"/></Trigger>
+    </ControlTemplate.Triggers>
+</ControlTemplate>

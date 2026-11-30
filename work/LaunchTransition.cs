@@ -1,0 +1,369 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Threading;
+
+// The event listener matches only windows belonging to the requested launch.
+internal sealed class LaunchTransition : IDisposable {
+
+    const string Owner="LumaDock.LaunchAlpha.Owner";
+    const int Layered=0x80000;
+    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr w,int index,int value);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr w,uint key,byte alpha,uint flags);
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr w,out uint key,out byte alpha,out uint flags);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr w,string key,IntPtr value);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr w,string key);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr w,string key);
+    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr w);
+    [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr w,IntPtr rect,IntPtr region,uint flags);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr w,int attr,ref int value,int size);
+    [DllImport("gdi32.dll")]static extern IntPtr CreateRectRgn(int left,int top,int right,int bottom);
+    [DllImport("gdi32.dll")]static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")]static extern int GetRgnBox(IntPtr region,out Desktop.Rect bounds);
+    [DllImport("user32.dll")]static extern int GetWindowRgn(IntPtr window,IntPtr region);
+    [DllImport("user32.dll")]static extern int SetWindowRgn(IntPtr window,IntPtr region,bool redraw);
+    static readonly int ownPid=Process.GetCurrentProcess().Id;
+    readonly Point origin;
+    readonly Dispatcher ui=Dispatcher.CurrentDispatcher;
+    readonly Func<IntPtr,bool> matches;
+    readonly HashSet<IntPtr> previouslyVisible;
+    readonly object gate=new object();
+    readonly ManualResetEventSlim listening=new ManualResetEventSlim();
+    delegate void EventProc(IntPtr hook,uint evt,IntPtr w,int obj,int child,uint thread,uint time);
+    [DllImport("user32.dll")]static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr module,EventProc callback,uint pid,uint thread,uint flags);
+    [DllImport("user32.dll")]static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("kernel32.dll")]static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")]static extern bool PostThreadMessage(uint thread,uint msg,IntPtr wp,IntPtr lp);
+    [DllImport("user32.dll")]static extern bool PeekMessage(out System.Windows.Interop.MSG msg,IntPtr hwnd,uint min,uint max,uint remove);
+    uint listenerThread;
+    readonly TaskCompletionSource<IntPtr> found=new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal readonly string Key;
+    readonly bool mayStage,requireUnshown;
+    IntPtr held;
+    MinimizeEffect effect;
+    volatile bool closed;
+    volatile bool hasLaunchHooks;
+    internal LaunchTransition(string key,Point origin,HashSet<IntPtr> visible,Func<IntPtr,bool> matches,bool mayStage=true,bool requireUnshown=false){
+        Key=key;this.origin=origin;this.matches=matches;previouslyVisible=visible;this.mayStage=mayStage;this.requireUnshown=requireUnshown;
+        var worker=new Thread(Listen){IsBackground=true,Name="Luma launch events"};
+        worker.SetApartmentState(ApartmentState.STA);worker.Start();listening.Wait();
+    }
+    void Listen(){
+        EventProc eventProc=(hook,evt,w,obj,child,thread,time)=>{
+            if(evt!=0x8001&&obj==0&&child==0)Inspect(w,evt==0x8000);
+        };
+        System.Windows.Interop.MSG msg;PeekMessage(out msg,IntPtr.Zero,0,0,0);
+        listenerThread=GetCurrentThreadId();
+        var show=SetWinEventHook(0x8000,0x8002,IntPtr.Zero,eventProc,0,0,2);
+        var focus=SetWinEventHook(3,3,IntPtr.Zero,eventProc,0,0,2);
+        var revealed=SetWinEventHook(0x8018,0x8018,IntPtr.Zero,eventProc,0,0,2);
+        hasLaunchHooks=show!=IntPtr.Zero&&focus!=IntPtr.Zero;
+        listening.Set();
+        try{System.Windows.Forms.Application.Run();}finally{
+            if(show!=IntPtr.Zero)UnhookWinEvent(show);if(focus!=IntPtr.Zero)UnhookWinEvent(focus);
+            if(revealed!=IntPtr.Zero)UnhookWinEvent(revealed);
+            GC.KeepAlive(eventProc);
+        }
+    }
+    internal static void Recover(IntPtr w,int owner){
+        if(GetProp(w,Owner).ToInt64()!=owner)return;
+        if(GetProp(w,Owner+"Region")!=IntPtr.Zero){
+            RestoreRegion(w);
+        }else if(GetProp(w,Owner+"Cloak")!=IntPtr.Zero){
+            int off=0;DwmSetWindowAttribute(w,13,ref off,4);
+        }
+        if(GetProp(w,Owner+"Existing")!=IntPtr.Zero){
+            uint key=unchecked((uint)GetProp(w,Owner+"Color").ToInt64());
+            SetLayeredWindowAttributes(w,key,(byte)GetProp(w,Owner+"Alpha").ToInt32(),(uint)GetProp(w,Owner+"Flags").ToInt32());
+        }else if(GetProp(w,Owner+"AlphaSet")!=IntPtr.Zero){
+            SetLayeredWindowAttributes(w,0,255,2);
+            SetWindowLong(w,-20,Desktop.GetWindowLong(w,-20)&~Layered);
+            RedrawWindow(w,IntPtr.Zero,IntPtr.Zero,0x485);
+        }
+        if(GetProp(w,Owner+"Transitions")!=IntPtr.Zero){int off=0;DwmSetWindowAttribute(w,3,ref off,4);}
+        foreach(var suffix in new[]{"Existing","Color","Alpha","Flags","Cloak","Region","L","T","R","B","AlphaSet","Transitions",""})RemoveProp(w,Owner+suffix);
+    }
+    static void RestoreRegion(IntPtr w){
+        var current=CreateRectRgn(0,0,0,0);
+        if(current!=IntPtr.Zero){
+            try{if(GetWindowRgn(w,current)!=1)return;}finally{DeleteObject(current);}
+        }
+        var original=GetProp(w,Owner+"Region").ToInt32()==2?CreateRectRgn(GetProp(w,Owner+"L").ToInt32(),GetProp(w,Owner+"T").ToInt32(),GetProp(w,Owner+"R").ToInt32(),GetProp(w,Owner+"B").ToInt32()):IntPtr.Zero;
+        if(SetWindowRgn(w,original,true)==0&&original!=IntPtr.Zero)DeleteObject(original);
+    }
+    void PrepareCapture(IntPtr w){
+        if(GetProp(w,Owner+"Region")==IntPtr.Zero)return;
+        int style=Desktop.GetWindowLong(w,-20);if((style&Layered)!=0)return;
+        if(!SetProp(w,Owner+"AlphaSet",new IntPtr(1)))return;
+        SetWindowLong(w,-20,style|Layered);
+        if(!SetLayeredWindowAttributes(w,0,1,2)){SetWindowLong(w,-20,style);RemoveProp(w,Owner+"AlphaSet");return;}
+        TransitionSurface.DwmFlush();
+        RestoreRegion(w);
+        foreach(var suffix in new[]{"Region","L","T","R","B"})RemoveProp(w,Owner+suffix);
+    }
+    static bool ClipUntilReady(IntPtr w){
+        var region=CreateRectRgn(0,0,0,0);if(region==IntPtr.Zero)return false;
+        try{
+            int kind=GetWindowRgn(w,region);if(kind!=0&&kind!=2)return false;
+            if(!SetProp(w,Owner,new IntPtr(ownPid)))return false;
+            if(kind==2){
+                Desktop.Rect r;GetRgnBox(region,out r);
+                SetProp(w,Owner+"L",new IntPtr(r.Left));SetProp(w,Owner+"T",new IntPtr(r.Top));
+                SetProp(w,Owner+"R",new IntPtr(r.Right));SetProp(w,Owner+"B",new IntPtr(r.Bottom));
+            }
+            SetProp(w,Owner+"Region",new IntPtr(kind==2?2:1));
+            var empty=CreateRectRgn(0,0,0,0);
+            if(empty!=IntPtr.Zero){
+                if(SetWindowRgn(w,empty,true)!=0)return true;
+                DeleteObject(empty);
+            }
+            foreach(var suffix in new[]{"Region","L","T","R","B",""})RemoveProp(w,Owner+suffix);
+            return false;
+        }finally{DeleteObject(region);}
+    }
+    static bool Unshown(IntPtr w){
+        int cloak;
+        return !Desktop.IsWindowVisible(w)||Desktop.IsIconic(w)||
+            (Desktop.DwmGetWindowAttribute(w,14,out cloak,4)==0&&cloak!=0);
+    }
+    bool StillMasked(IntPtr w){
+        if(held!=w||GetProp(w,Owner).ToInt64()!=ownPid)return false;
+        if(GetProp(w,Owner+"Cloak")!=IntPtr.Zero){
+            int cloak;return Desktop.DwmGetWindowAttribute(w,14,out cloak,4)==0&&(cloak&1)!=0;
+        }
+        if(GetProp(w,Owner+"Region")!=IntPtr.Zero){
+            var region=CreateRectRgn(0,0,0,0);if(region==IntPtr.Zero)return false;
+            try{return GetWindowRgn(w,region)==1;}finally{DeleteObject(region);}
+        }
+        uint key,flags;byte alpha;
+        return GetLayeredWindowAttributes(w,out key,out alpha,out flags)&&(flags&2)!=0&&alpha<=1;
+    }
+    bool Hold(IntPtr w){
+        if(!WindowFrame.Allowed(w)||GetProp(w,Owner)!=IntPtr.Zero)return false;
+        // WinEvent delivery is asynchronous. Even CREATE can arrive after ShowWindow.
+        if(requireUnshown&&!Unshown(w))return false;
+        // Cloaking preserves the application's rendering surface. A show or
+        // first layout cannot overwrite it by resetting the window styles.
+        int on=1,cloak;
+        if(Desktop.DwmGetWindowAttribute(w,14,out cloak,4)==0&&cloak==0&&SetProp(w,Owner,new IntPtr(ownPid))){
+            if(SetProp(w,Owner+"Cloak",new IntPtr(1))&&DwmSetWindowAttribute(w,13,ref on,4)==0){held=w;return true;}
+            RemoveProp(w,Owner+"Cloak");RemoveProp(w,Owner);
+        }
+        if(ClipUntilReady(w)){
+            if(DwmSetWindowAttribute(w,3,ref on,4)==0)SetProp(w,Owner+"Transitions",new IntPtr(1));
+            held=w;return true;
+        }
+        int style=Desktop.GetWindowLong(w,-20);
+        if((style&Layered)!=0){
+            uint key,flags;byte alpha;
+            if(!GetLayeredWindowAttributes(w,out key,out alpha,out flags))return false;
+            if(!SetProp(w,Owner+"Existing",new IntPtr(1)))return false;
+            SetProp(w,Owner+"Color",new IntPtr(key));SetProp(w,Owner+"Alpha",new IntPtr(alpha));SetProp(w,Owner+"Flags",new IntPtr(flags));
+        }
+        if(!SetProp(w,Owner,new IntPtr(ownPid)))return false;
+        if(DwmSetWindowAttribute(w,3,ref on,4)==0)SetProp(w,Owner+"Transitions",new IntPtr(1));
+        if(!SetProp(w,Owner+"AlphaSet",new IntPtr(1))){Recover(w,ownPid);return false;}
+        if((style&Layered)==0)SetWindowLong(w,-20,style|Layered);
+        if(SetLayeredWindowAttributes(w,0,1,2)){held=w;return true;}
+        Recover(w,ownPid);return false;
+    }
+    internal static bool HiddenMain(IntPtr w,string executable){
+        // Single-instance tray applications can show an existing form before their
+        // second process returns from ShellExecute. Stage only an identifiable main window.
+        int style=Desktop.GetWindowLong(w,-16),ex=Desktop.GetWindowLong(w,-20);
+        if((style&0x40000000)!=0||(ex&(0x80|0x08000000))!=0||Desktop.GetWindow(w,4)!=IntPtr.Zero||
+           (style&0x20000)==0&&(ex&0x40000)==0)return false;
+        Desktop.Rect r;int pid,cloak;
+        if(!Desktop.GetWindowRect(w,out r)||r.Right-r.Left<80||r.Bottom-r.Top<48||
+           Desktop.DwmGetWindowAttribute(w,14,out cloak,4)==0&&cloak!=0||
+           Desktop.GetWindowThreadProcessId(w,out pid)==0||pid==ownPid)return false;
+        return String.Equals(executable,WindowIdentity.Executable(w,pid),StringComparison.OrdinalIgnoreCase);
+    }
+    internal void PrepareHidden(IntPtr w){
+        if(!Desktop.IsWindowVisible(w))Inspect(w,true);
+    }
+    internal void WindowShown(IntPtr w){Inspect(w,false);}
+    internal void FallbackWindowShown(IntPtr w){if(!hasLaunchHooks)WindowShown(w);}
+    void Inspect(IntPtr w,bool creating){
+        if(closed||found.Task.IsCompleted)return;
+        lock(gate){
+            if(closed||found.Task.IsCompleted||w==IntPtr.Zero)return;
+            if(previouslyVisible.Contains(w)){
+                if(!creating&&Desktop.GetForegroundWindow()==w&&matches(w))found.TrySetResult(w);
+                return;
+            }
+            int pid;if(Desktop.GetWindowThreadProcessId(w,out pid)==0||pid==ownPid)return;
+            if((Desktop.GetWindowLong(w,-16)&0x40000000)!=0||!creating&&!Desktop.IsWindowVisible(w))return;
+            int style=Desktop.GetWindowLong(w,-20),cloak;
+            if((style&(0x80|0x08000000))!=0||Desktop.GetWindow(w,4)!=IntPtr.Zero&&(style&0x40000)==0)return;
+            bool shellCloaked=Desktop.DwmGetWindowAttribute(w,14,out cloak,4)==0&&cloak!=0&&GetProp(w,Owner+"Cloak")==IntPtr.Zero;
+            var r=WindowFrame.DisplayBounds(w);
+            bool initializing=creating&&(Desktop.GetWindowLong(w,-16)&0x20000)!=0;
+            if((r.Width<80||r.Height<48)&&!initializing||!matches(w))return;
+            if(mayStage&&held!=w){
+                // Keep the first candidate covered while other hidden helper HWNDs initialize.
+                if(held==IntPtr.Zero||(!creating&&Desktop.IsWindowVisible(w))){Release();Hold(w);}
+            }
+            if(!creating&&!shellCloaked){
+                if(!requireUnshown&&held==w&&GetProp(w,Owner+"Cloak")==IntPtr.Zero&&GetProp(w,Owner+"Region")==IntPtr.Zero){
+                    int ex=Desktop.GetWindowLong(w,-20);if((ex&Layered)==0)SetWindowLong(w,-20,ex|Layered);
+                    SetLayeredWindowAttributes(w,0,1,2);
+                }
+                found.TrySetResult(w);
+            }
+        }
+    }
+    internal async Task<IntPtr> WaitForWindow(int timeoutMs=45000,IntPtr expected=default(IntPtr)){
+        var clock=Stopwatch.StartNew();
+        while(!found.Task.IsCompleted){
+            if(clock.ElapsedMilliseconds>=timeoutMs)return IntPtr.Zero;
+            await Task.WhenAny(found.Task,Task.Delay(clock.ElapsedMilliseconds<2000?80:300));
+            if(!found.Task.IsCompleted&&expected!=IntPtr.Zero&&Desktop.IsWindowVisible(expected)&&!Desktop.IsIconic(expected))
+                Inspect(expected,false);
+            if(!found.Task.IsCompleted)Inspect(Desktop.GetForegroundWindow(),false);
+        }
+        return await found.Task;
+    }
+    TransitionSurface backdrop;
+    Rectangle backdropBounds;
+    IntPtr dockWindow;
+    internal async void CoverLaunch(IntPtr expected,Rectangle prior,IntPtr dock){
+        if(closed)return;
+        if(!MinimizeEffect.Ready)MinimizeEffect.Warm();
+        var bounds=System.Windows.Forms.Screen.FromPoint(origin).Bounds;
+        Rectangle? waitingArea=null;
+        var r=expected!=IntPtr.Zero?WindowFrame.DisplayBounds(expected):prior;
+        if(r.Width>0&&r.Height>0&&r.IntersectsWith(System.Windows.Forms.SystemInformation.VirtualScreen)){
+            r.Inflate(20,20);
+            // A restored client can maximize or move during its first layout.
+            // Capture the displays, not the hidden HWND's provisional size.
+            foreach(var display in System.Windows.Forms.Screen.AllScreens)
+                if(display.Bounds.IntersectsWith(r))bounds=Rectangle.Union(bounds,display.Bounds);
+            waitingArea=Rectangle.Intersect(bounds,r);
+        }
+        backdropBounds=bounds;
+        dockWindow=dock;
+        try{backdrop=TransitionSurface.CaptureBehindDock(bounds,dock);}
+        catch(ExternalException){return;}
+        // A missing or slow broker must never leave a frozen monitor on screen.
+        var initial=backdrop;
+        await Task.Delay(1400);
+        if(backdrop!=initial||usingBackdrop)return;
+        if(waitingArea.HasValue){
+            var pending=waitingArea.Value;
+            pending.Offset(-bounds.Left,-bounds.Top);
+            using(var region=new Region(pending))initial.Clip(region);
+            await Task.Delay(3350);
+        }
+        if(backdrop==initial&&!usingBackdrop)DropBackdrop();
+    }
+    bool usingBackdrop;
+    bool Covered(IntPtr w){
+        if(backdrop==null||previouslyVisible.Contains(w)||!WindowFrame.Allowed(w))return false;
+        var r=WindowFrame.DisplayBounds(w);
+        return r.Width>0&&r.Height>0&&backdropBounds.Contains(Rectangle.Intersect(r,System.Windows.Forms.SystemInformation.VirtualScreen));
+    }
+    void DropBackdrop(){
+        if(backdrop!=null){backdrop.Dispose();backdrop=null;}
+    }
+    internal IntPtr HeldWindow{get{lock(gate)return held;}}
+    internal async Task Expand(IntPtr w,Func<bool> current,Action activate,int captureMs=5000,WindowFrame cached=null){
+        if(closed||!current())return;
+        if(!Covered(w)&&HeldWindow==w&&StillMasked(w)){
+            // A slow broker or a window opening on another monitor can outlive
+            // the initial cover. The staged HWND is still invisible at this point.
+            DropBackdrop();CoverLaunch(w,Rectangle.Empty,dockWindow);
+        }
+        usingBackdrop=Covered(w);
+        if(usingBackdrop)captureMs=Math.Min(850,captureMs);
+        else DropBackdrop();
+        if(!usingBackdrop&&(held!=w||(requireUnshown&&!StillMasked(w)))){Release();activate();return;}
+        if(Desktop.IsIconic(w)||!Desktop.IsWindowVisible(w))Desktop.ShowWindowAsync(w,9);
+        PrepareCapture(w);
+        var budget=Stopwatch.StartNew();
+        WindowFrame frame=cached!=null&&cached.Valid(w)&&cached.Texture==cached.Bounds.Size&&cached.HasCurrentBounds(w)?cached:null;
+        // Allow the app to complete its first layout. A bounded timeout keeps a
+        // nonresponsive or capture-protected client available through Windows.
+        while(frame==null&&!closed&&current()&&budget.ElapsedMilliseconds<captureMs){
+            if(IsHungAppWindow(w))break;
+            if(!Desktop.IsIconic(w)){
+                var capture=Task.Run(()=>WindowFrame.Capture(w,null,true,true));
+                if(await Task.WhenAny(capture,Task.Delay(Math.Max(1,Math.Min(350,captureMs-(int)budget.ElapsedMilliseconds))))!=capture)break;
+                var candidate=await capture;
+                if(candidate!=null&&candidate.HasCurrentBounds(w)&&MinimizeEffect.Ready){
+                    frame=candidate;break;
+                }
+            }
+            await Task.Delay(budget.ElapsedMilliseconds<250?16:60);
+        }
+        if(closed||!current())return;
+
+        if((frame==null||!MinimizeEffect.Ready)&&usingBackdrop&&Covered(w)&&!IsHungAppWindow(w)){
+            // Some GPU clients do not implement PrintWindow. DWM can still animate their live surface.
+            await ExpandThumbnail(w,current);
+            if(closed||!current())return;
+        }
+        if(frame==null||!MinimizeEffect.Ready||(!usingBackdrop&&requireUnshown&&!StillMasked(w))){Release();DropBackdrop();activate();return;}
+        if(usingBackdrop){
+            var r=frame.Bounds;
+            r.Inflate(20,20);
+            r.Offset(-backdropBounds.Left,-backdropBounds.Top);
+            using(var region=new Region(r))backdrop.Clip(region);
+        }
+        effect=new MinimizeEffect(w,true);
+        await effect.Play(frame,origin,null,()=>ui.Invoke(new Action(()=>{
+            Release();DropBackdrop();if(!closed&&current())activate();
+        })));
+        if((held!=IntPtr.Zero||backdrop!=null)&&!closed&&current()){Release();DropBackdrop();activate();}
+    }
+    async Task ExpandThumbnail(IntPtr w,Func<bool> current){
+        var target=WindowFrame.DisplayBounds(w);
+        target.Offset(-backdropBounds.Left,-backdropBounds.Top);
+        var icon=new Point(origin.X-backdropBounds.Left,origin.Y-backdropBounds.Top);
+        var clip=Rectangle.Union(target,new Rectangle(icon,new Size(1,1)));
+        clip.Inflate(20,20);
+        using(var region=new Region(clip))backdrop.Clip(region);
+        Release();
+        var strips=new List<WindowPreview>();
+        try{
+            // DWM clients that do not support bitmap capture use the same
+            // 360 ms bend and vertical travel as Genie.hlsl, sampled in bands.
+            int count=Math.Min(48,Math.Max(1,target.Height/8));
+            for(int i=0;i<count;i++){
+                var strip=new WindowPreview(backdrop.Handle,w);
+                strips.Add(strip);
+                if(strip.Size.Width<=0||strip.Size.Height<count)return;
+            }
+            var source=strips[0].Size;
+            var clock=Stopwatch.StartNew();
+            while(!closed&&current()&&Covered(w)){
+                double phase=1-Math.Min(1,clock.Elapsed.TotalMilliseconds/360);
+                double top=target.Top+(icon.Y-1-target.Top)*Smooth((phase-.09)/.91);
+                double bottom=target.Bottom+(icon.Y+1-target.Bottom)*Smooth(phase/.82);
+                byte alpha=(byte)Math.Round(255*(1-Smooth((phase-.94)/.06)));
+                for(int i=0;i<count;i++){
+                    double row=(i+.5)/count,offset=.29*(1-row);
+                    double bend=Smooth((phase-offset)/(.92-offset));
+                    int left=(int)Math.Round(target.Left+(icon.X-3-target.Left)*bend);
+                    int right=(int)Math.Round(target.Right+(icon.X+3-target.Right)*bend);
+                    int y=(int)Math.Round(top+(bottom-top)*i/count);
+                    int end=(int)Math.Round(top+(bottom-top)*(i+1)/count);
+                    var src=Rectangle.FromLTRB(0,source.Height*i/count,source.Width,source.Height*(i+1)/count);
+                    if(!strips[i].Draw(Rectangle.FromLTRB(left,y,right,end),src,alpha))return;
+                }
+                if(phase==0){TransitionSurface.DwmFlush();return;}
+                await Task.Delay(12);
+            }
+        }finally{foreach(var strip in strips)strip.Dispose();}
+    }
+    static double Smooth(double t){t=Math.Max(0,Math.Min(1,t));return t*t*(3-2*t);}
+    void Release(){lock(gate){if(held!=IntPtr.Zero){Recover(held,ownPid);held=IntPtr.Zero;}}}
+    public void Dispose(){
+        if(closed)return;closed=true;PostThreadMessage(listenerThread,0x12,IntPtr.Zero,IntPtr.Zero);found.TrySetResult(IntPtr.Zero);
+        if(effect!=null)effect.Cancel();Release();DropBackdrop();
+    }
+}
