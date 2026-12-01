@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.2.2.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.2.3.0")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -1555,7 +1555,11 @@ internal sealed partial class Dock : Window {
         m.Items.Add(new Separator());m.Items.Add(Command("退出 Dock",Close));return m;
     }
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
-    [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW")]static extern IntPtr WindowSettingChanged(IntPtr w,uint msg,IntPtr wp,IntPtr lp,uint flags,uint timeout,out IntPtr result);
+    [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)]static extern IntPtr WindowSettingChanged(IntPtr w,uint msg,IntPtr wp,string setting,uint flags,uint timeout,out IntPtr result);
+    internal static void NotifySettingChanged(string setting){
+        IntPtr ignored;
+        WindowSettingChanged(new IntPtr(0xffff),0x1A,IntPtr.Zero,setting,2,100,out ignored);
+    }
     static bool StartupEnabled() {
         try {using(var k=Registry.CurrentUser.OpenSubKey(RunKey))return k!=null && k.GetValue("LumaDock")!=null;}catch(UnauthorizedAccessException){return false;}catch(System.Security.SecurityException){return false;}
     }
@@ -1578,7 +1582,7 @@ internal sealed partial class Dock : Window {
                 using(var state=Registry.CurrentUser.CreateSubKey(@"Software\LumaDock\Installer")){
                     int prior=(int)theme.GetValue("EnableTransparency",2);
                     if(prior!=1){state.SetValue("PriorTransparency",prior);theme.SetValue("EnableTransparency",1);
-                        IntPtr ignored;WindowSettingChanged(new IntPtr(0xffff),0x1A,IntPtr.Zero,IntPtr.Zero,2,100,out ignored);}
+                        NotifySettingChanged(null);}
                 }
             }return 0;
         }

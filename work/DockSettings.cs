@@ -63,6 +63,7 @@ internal sealed class DockSettings : Window {
                 var next=on?value|flag:value&~flag;apply(next);value=next;
             });
         }
+        AddWindowAccentSetting();
         Row("显示应用通知详情","解锁后在顶栏横幅显示发件人和消息预览。微信仅绘制界面时，在本机识别带未读标记的会话摘要。关闭后只显示应用提醒。",(value&DockFeature.HideNotificationDetails)==0,on=>{
             var next=on?value&~DockFeature.HideNotificationDetails:value|DockFeature.HideNotificationDetails;
             apply(next);value=next;
@@ -101,7 +102,22 @@ internal sealed class DockSettings : Window {
         done.Click+=(s,e)=>Close();actions.Children.Add(done);
         KeyDown+=(s,e)=>{if(e.Key==Key.Escape)Close();};
     }
-    void Row(string name,string description,bool initial,Action<bool> set){
+    void AddWindowAccentSetting(){
+        var toggle=Row("标题栏和窗口边框使用强调色","同步当前 Windows 账户的「个性化 → 颜色」设置。关闭后，窗口使用应用和系统的默认配色。",false,enabled=>{
+            if(WindowAccent.SetEnabled(enabled))
+                System.Threading.ThreadPool.QueueUserWorkItem(_=>Dock.NotifySettingChanged("ImmersiveColorSet"));
+        });
+        Action refresh=()=>{
+            bool? enabled=WindowAccent.ReadEnabled();
+            toggle.IsChecked=enabled;
+            toggle.IsEnabled=enabled.HasValue;
+            toggle.ToolTip=enabled.HasValue?null:"请在 Windows 设置 → 个性化 → 颜色中调整。";
+        };
+        ToolTipService.SetShowOnDisabled(toggle,true);
+        refresh();
+        Activated+=(s,e)=>refresh();
+    }
+    CheckBox Row(string name,string description,bool initial,Action<bool> set){
         var labels=new StackPanel();
         labels.Children.Add(new TextBlock{Text=name,FontSize=14,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
         labels.Children.Add(new TextBlock{Text=description,FontSize=12,Foreground=Ink(80,93,115),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,0)});
@@ -110,5 +126,6 @@ internal sealed class DockSettings : Window {
         button.Click+=(s,e)=>{try{set(button.IsChecked==true);}
             catch(Exception ex){button.IsChecked=button.IsChecked!=true;MessageBox.Show(this,ex.Message,"无法应用设置");}};
         rows.Children.Add(button);
+        return button;
     }
 }
