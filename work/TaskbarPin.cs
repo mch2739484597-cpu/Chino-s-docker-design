@@ -147,6 +147,12 @@ internal static class TaskbarPin {
         return String.Equals((string)item.Path,expected,StringComparison.OrdinalIgnoreCase)||
             String.Equals((string)item.ExtendedProperty("System.AppUserModel.ID"),expected,StringComparison.OrdinalIgnoreCase);
     }
+    internal static bool ShowInFolder(string path){
+        IntPtr pidl;
+        if(SHParseDisplayName(path,IntPtr.Zero,out pidl,0,IntPtr.Zero)<0)return false;
+        try{return SHOpenFolderAndSelectItems(pidl,0,IntPtr.Zero,0)>=0;}
+        finally{Marshal.FreeCoTaskMem(pidl);}
+    }
     static bool ExplorerPin(TaskbarList.Application app,bool pin){
         // A closed Dock-only shortcut has no taskbar button. Ask its Explorer
         // folder view for the same verb on the selected item.
@@ -158,10 +164,7 @@ internal static class TaskbarPin {
         string expected=TaskbarList.ShellId(app.Target)??app.Target;
         try{
             foreach(dynamic window in shell.Windows())existing.Add((long)window.HWND);
-            IntPtr pidl;
-            if(SHParseDisplayName(app.Target,IntPtr.Zero,out pidl,0,IntPtr.Zero)<0)return false;
-            try{if(SHOpenFolderAndSelectItems(pidl,0,IntPtr.Zero,0)<0)return false;}
-            finally{Marshal.FreeCoTaskMem(pidl);}
+            if(!ShowInFolder(app.Target))return false;
             for(int retry=0;retry<24;retry++){
                 Thread.Sleep(70);
                 foreach(dynamic window in shell.Windows()){

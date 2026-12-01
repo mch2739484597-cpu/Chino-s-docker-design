@@ -8,7 +8,7 @@ using Microsoft.Win32;
 
 // Shell objects stay on the menu's STA. Keep the original link so verbs, working
 // directories, arguments and packaged activation contexts survive the round trip.
-internal static class TaskbarList {
+internal static partial class TaskbarList {
     internal const string Apps="shell:AppsFolder\\";
     static readonly Guid appProperties=new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
     static readonly Guid titleProperties=new Guid("F29F85E0-4FF9-1068-AB91-08002B27B3D9");

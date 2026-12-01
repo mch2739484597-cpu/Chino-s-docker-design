@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.2.3.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.2.4.0")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -1389,7 +1389,7 @@ internal sealed partial class Dock : Window {
             var origin=PinOrigin(start?"item/开始 · 搜索应用":"item/启动台");
             window.Close();
             if(app.IsShell)Launch("explorer.exe",app.Target,origin,start);else Launch(app.Target,"",origin,start);
-        },app=>AddPins(new[]{app.Target}));
+        },app=>AddPins(new[]{app.Target}),(app,command)=>RunCatalogCommand(window,app,command));
         activeShelf=apps;layout.Children.Add(apps);
         window.Closed+=(s,e)=>{if(activeShelf==apps)activeShelf=null;};
         Action<List<CatalogApp>> update=items=>{
@@ -1404,6 +1404,20 @@ internal sealed partial class Dock : Window {
         window.Closed+=(s,e)=>{CatalogChanged-=update;if(launcher==window)launcher=null;};
         if(catalog!=null)update(catalog);
         Frost.Reveal(window,frame,false);window.Show();window.Activate();search.Focus();WarmCatalog();
+    }
+    void RunCatalogCommand(Window window,CatalogApp app,CatalogCommand command){
+        if(window!=launcher)return;
+        window.Close();
+        if(command.IsUninstall && MessageBox.Show(this,"要卸载“"+app.Name+"”吗？","卸载应用",
+            MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        try{
+            if(command.Run(new WindowInteropHelper(this).Handle)){
+                if(command.IsUninstall)catalogRefresh=DateTime.MinValue;
+                return;
+            }
+        }catch(Exception error){RunLog.Error("catalog.command",error);}
+        MessageBox.Show(this,"Windows 未能对“"+app.Name+"”完成此操作。请重新打开菜单再试。","应用操作",
+            MessageBoxButton.OK,MessageBoxImage.Information);
     }
     static List<string> EnumerateApps(){
         var apps=new List<string>();
@@ -1420,7 +1434,7 @@ internal sealed partial class Dock : Window {
             .Select(g=>g.First()).OrderBy(p=>System.IO.Path.GetFileName(p),StringComparer.CurrentCultureIgnoreCase).ToList();
     }
     static MenuItem Command(string name,Action action) {var m=new MenuItem{Header=name};m.Click+=(s,e)=>action();return m;}
-    static MenuItem AppCommand(string name,string glyph,Action action){
+    internal static MenuItem AppCommand(string name,string glyph,Action action){
         var row=Command(name,action);
         row.Icon=new TextBlock{Text=glyph,FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=15,VerticalAlignment=VerticalAlignment.Center};
         row.MaxWidth=365;

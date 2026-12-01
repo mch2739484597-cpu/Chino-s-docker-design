@@ -13,6 +13,8 @@ internal sealed class AppShelf : Grid {
     const int CellWidth=103,CellHeight=87;
     const int RowHeight=39;
     ContextMenu actions;
+    volatile int menuRequest;
+    static readonly SemaphoreSlim menuReader=new SemaphoreSlim(1);
     internal bool MenuOpen {get{return actions!=null && actions.IsOpen;}}
     internal bool InMenu(IntPtr hwnd){
         var src=actions==null?null:PresentationSource.FromVisual(actions) as System.Windows.Interop.HwndSource;
@@ -31,12 +33,13 @@ internal sealed class AppShelf : Grid {
     readonly Dictionary<int,StackPanel> visible=new Dictionary<int,StackPanel>();
     readonly Func<string,ImageSource> getIcon;
     readonly Action<CatalogApp> launch,pin;
+    readonly Action<CatalogApp,CatalogCommand> execute;
     readonly SemaphoreSlim workers;
     List<CatalogApp> all=new List<CatalogApp>(),matches=new List<CatalogApp>();
     string query="";bool ready;
     readonly TextBlock message=new TextBlock{Margin=new Thickness(6)};
-    internal AppShelf(bool indexed,Func<string,ImageSource> icon,SemaphoreSlim workers,Action<CatalogApp> launch,Action<CatalogApp> pin){
-        this.getIcon=icon;this.workers=workers;this.launch=launch;this.pin=pin;
+    internal AppShelf(bool indexed,Func<string,ImageSource> icon,SemaphoreSlim workers,Action<CatalogApp> launch,Action<CatalogApp> pin,Action<CatalogApp,CatalogCommand> execute){
+        this.getIcon=icon;this.workers=workers;this.launch=launch;this.pin=pin;this.execute=execute;
         this.indexed=indexed;
         if(indexed)alphabet=new Windows.Globalization.Collation.CharacterGroupings("zh-CN");
         scroll.Content=canvas;scroll.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;scroll.HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled;
@@ -44,7 +47,7 @@ internal sealed class AppShelf : Grid {
         scroll.Margin=new Thickness(5);letters.Margin=new Thickness(6);
         Children.Add(scroll);Children.Add(letters);RenderTransformOrigin=new Point(.5,.5);RenderTransform=scale;
         Resources[typeof(ScrollBar)]=QuickControls.ScrollStyle();
-        Unloaded+=(s,e)=>{visible.Clear();canvas.Children.Clear();};
+        Unloaded+=(s,e)=>{if(actions!=null)actions.IsOpen=false;visible.Clear();canvas.Children.Clear();};
         SizeChanged+=(s,e)=>LayoutPage();scroll.ScrollChanged+=(s,e)=>LayoutPage();Filter("");
     }
     internal void SetApps(List<CatalogApp> apps){all=apps;ready=true;Filter(query);}
@@ -130,15 +133,63 @@ internal sealed class AppShelf : Grid {
                     var normal=Brushes.Transparent;
                     cell.MouseEnter+=(s,e)=>cell.SetResourceReference(Panel.BackgroundProperty,"PanelHover");cell.MouseLeave+=(s,e)=>cell.Background=normal;
                     cell.MouseLeftButtonUp+=(s,e)=>launch(app);
-                    if(!app.IsShell){var menu=GlassMenu.Create();
-                        menu.Opened+=(s,e)=>actions=menu;menu.Closed+=(s,e)=>{if(actions==menu)actions=null;};
-                        var item=new MenuItem{Header="固定到 Dock"};item.Click+=(s,e)=>pin(app);menu.Items.Add(item);cell.ContextMenu=menu;}
+                    cell.ContextMenu=AppMenu(app);
                     Fill(i,cell,pic,app.Target);
                 }
             }
             if(indexed)cell.Width=Math.Max(1,scroll.ViewportWidth-4);
             Canvas.SetLeft(cell,(i%columns)*CellWidth+2);Canvas.SetTop(cell,(i/columns)*height+2);
         }
+    }
+    ContextMenu AppMenu(CatalogApp app){
+        var menu=GlassMenu.Create();
+        menu.Items.Add(Dock.AppCommand("固定到 Dock","\uE718",()=>pin(app)));
+        var admin=CatalogItem(app,"以管理员身份运行","\uEA18");
+        var location=CatalogItem(app,"打开文件位置","\uE838");
+        var uninstall=CatalogItem(app,"卸载","\uE74D");
+        menu.Items.Add(admin);menu.Items.Add(location);menu.Items.Add(uninstall);
+        menu.Opened+=async (s,e)=>{
+            actions=menu;
+            int request=++menuRequest;
+            foreach(var row in new[]{admin,location,uninstall})SetCommand(row,null,"正在读取此应用的可用操作…");
+            await menuReader.WaitAsync().ConfigureAwait(false);
+            CatalogActions available=null;
+            try{
+                if(menuRequest!=request)return;
+                available=await CatalogActions.ReadAsync(app.Target).ConfigureAwait(false);
+            }catch(Exception error){
+                RunLog.Error("catalog.actions",error);
+            }finally{menuReader.Release();}
+            try{
+                await Dispatcher.InvokeAsync(()=>{
+                    if(actions!=menu||!menu.IsOpen||menuRequest!=request)return;
+                    if(available==null){
+                        foreach(var row in new[]{admin,location,uninstall})SetCommand(row,null,"暂时无法读取，请重新打开菜单。");
+                        return;
+                    }
+                    SetCommand(admin,available.Administrator,"Windows 未为此应用提供管理员启动。");
+                    SetCommand(location,available.Location,"Windows 未公开此应用的文件位置。");
+                    SetCommand(uninstall,available.Uninstall,"此项目没有可用的应用卸载入口。");
+                });
+            }catch(TaskCanceledException){} // Dispatcher shutdown.
+        };
+        menu.Closed+=(s,e)=>{if(actions==menu){actions=null;menuRequest++;}};
+        return menu;
+    }
+    MenuItem CatalogItem(CatalogApp app,string title,string glyph){
+        MenuItem row=null;
+        row=Dock.AppCommand(title,glyph,()=>{
+            var command=row.Tag as CatalogCommand;
+            if(command!=null)execute(app,command);
+        });
+        row.IsEnabled=false;
+        ToolTipService.SetShowOnDisabled(row,true);
+        return row;
+    }
+    static void SetCommand(MenuItem row,CatalogCommand command,string unavailable){
+        row.Tag=command;
+        row.IsEnabled=command!=null;
+        row.ToolTip=command==null?unavailable:null;
     }
     async void Fill(int index,StackPanel cell,Grid pic,string target){
         await workers.WaitAsync();

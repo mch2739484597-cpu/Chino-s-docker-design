@@ -11,8 +11,34 @@ using System.Windows.Media.Imaging;
 internal sealed class CatalogApp {
     public string Name,Target;
     internal bool IsShell{get{return Target.StartsWith("shell:AppsFolder",StringComparison.OrdinalIgnoreCase);}}
+    static volatile Dictionary<string,string> registrations;
+    [DllImport("shell32.dll")]static extern int SHGetNameFromIDList(byte[] item,uint format,[MarshalAs(UnmanagedType.LPWStr)]out string name);
+    static void Register(Dictionary<string,string> paths,string path,string app){
+        if(String.IsNullOrEmpty(path))return;
+        string previous;
+        if(paths.TryGetValue(path,out previous)&&!String.Equals(previous,app,StringComparison.OrdinalIgnoreCase))app=null;
+        paths[path]=app;
+    }
+    static void IndexRegistration(Dictionary<string,string> paths,dynamic item,string app){
+        // AppsFolder supplies the actual Start shortcut as an absolute Shell ID list.
+        // Its identity also works in a 32-bit Dock viewing 64-bit applications.
+        try{
+            var shortcut=item.ExtendedProperty("System.AppUserModel.BestShortcut") as byte[];
+            string path;
+            if(shortcut!=null&&shortcut.Length>2&&SHGetNameFromIDList(shortcut,0x80058000,out path)>=0)Register(paths,path,app);
+            string exe=item.ExtendedProperty("System.Link.TargetParsingPath") as string;
+            if(exe!=null&&exe.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))Register(paths,exe,app);
+        }catch(COMException){}
+    }
+    internal static string Registration(string path){
+        var paths=registrations;
+        if(paths==null){Read(new string[0]);paths=registrations;}
+        string target;
+        return paths!=null&&paths.TryGetValue(path,out target)?target:null;
+    }
     internal static List<CatalogApp> Read(IEnumerable<string> shortcuts){
         var apps=new Dictionary<string,CatalogApp>(StringComparer.CurrentCultureIgnoreCase);
+        var paths=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         foreach(string path in shortcuts){
             string name=Path.GetFileNameWithoutExtension(path);
             if(!apps.ContainsKey(name))apps.Add(name,new CatalogApp{Name=name,Target=path});
@@ -26,11 +52,15 @@ internal sealed class CatalogApp {
                 object item=((dynamic)items).Item(i);
                 try{
                     string name=((dynamic)item).Name,id=((dynamic)item).Path;
-                    if(String.IsNullOrWhiteSpace(name)||String.IsNullOrEmpty(id)||apps.ContainsKey(name))continue;
-                    string target=File.Exists(id)?id:"shell:AppsFolder\\"+id;
+                    if(String.IsNullOrWhiteSpace(name)||String.IsNullOrEmpty(id))continue;
+                    string registered=TaskbarList.Apps+id;
+                    IndexRegistration(paths,item,registered);
+                    if(apps.ContainsKey(name))continue;
+                    string target=File.Exists(id)?id:registered;
                     apps.Add(name,new CatalogApp{Name=name,Target=target});
                 }finally{if(item!=null)Marshal.ReleaseComObject(item);}
             }
+            registrations=paths;
         }catch(COMException){}catch(Microsoft.CSharp.RuntimeBinder.RuntimeBinderException){}
         finally{if(items!=null)Marshal.ReleaseComObject(items);if(folder!=null)Marshal.ReleaseComObject(folder);if(shell!=null)Marshal.ReleaseComObject(shell);}
         return apps.Values.OrderBy(a=>a.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
