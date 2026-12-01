@@ -2,21 +2,21 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Net;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text.RegularExpressions;
 
-// Release metadata and SHA-256 come from the public repository over HTTPS.
+// Only canonical Windows assets with a publisher digest can reach the installer.
 internal static class GitHubUpdates {
-    const string Repository = "mch2739484597-cpu/Chino-s-docker-design";
+    internal const string Repository = "mch2739484597-cpu/Chino-s-docker-design";
     internal const string Releases = "https://github.com/" + Repository + "/releases";
-    const int Limit = 128 * 1024 * 1024;
+    internal const int Limit = 128 * 1024 * 1024;
 
     [DataContract] internal sealed class Asset {
         [DataMember] internal string name { get; set; }
         [DataMember] internal string digest { get; set; }
         [DataMember] internal long size { get; set; }
+        [DataMember] internal long id { get; set; }
     }
     [DataContract] internal sealed class Release {
         [DataMember] internal string tag_name { get; set; }
@@ -28,30 +28,26 @@ internal static class GitHubUpdates {
         internal string Page { get { return Releases + "/tag/" + Uri.EscapeDataString(tag_name); } }
     }
 
-    static HttpWebResponse Request(string url) {
-        var request = (HttpWebRequest)WebRequest.Create(url);
-        request.UserAgent = "Chino-Docker-design-Updater";
-        request.Timeout = 15000;
-        request.ReadWriteTimeout = 20000;
-        if ((int)ServicePointManager.SecurityProtocol != 0)
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-        return (HttpWebResponse)request.GetResponse();
+    internal static bool IsTag(string tag) {
+        return Regex.IsMatch(tag ?? "", @"\Av?\d+\.\d+\.\d+(?:\.\d+)?\z", RegexOptions.IgnoreCase);
     }
-    internal static Release Latest() {
-        using (var response = Request("https://api.github.com/repos/" + Repository + "/releases/latest"))
-        using (var stream = response.GetResponseStream())
-            return Parse(stream);
+    internal static void RequireAsset(Release release) {
+        var a = release.Windows;
+        if (a == null || !Regex.IsMatch(a.digest ?? "", @"\Asha256:[0-9a-fA-F]{64}\z") || a.size < 4 || a.size > Limit)
+            throw new InvalidDataException("此发行版缺少可校验的 Windows 更新包，请查看发布页");
     }
     internal static Release Parse(Stream stream) {
         var r = (Release)new DataContractJsonSerializer(typeof(Release)).ReadObject(stream);
         Version v;
-        if (r == null || r.draft || r.prerelease || !Regex.IsMatch(r.tag_name ?? "", @"\Av?\d+\.\d+\.\d+(?:\.\d+)?\z", RegexOptions.IgnoreCase) ||
+        if (r == null || r.draft || r.prerelease || !IsTag(r.tag_name) ||
             !Version.TryParse(r.tag_name.TrimStart('v','V'), out v))
             throw new InvalidDataException("无法识别正式版标签");
         r.Version = new Version(v.Major, v.Minor, v.Build, Math.Max(0, v.Revision));
         string name = "Chino.Docker.design-" + v.ToString(3) + "-Windows.zip";
-        r.Windows = (r.assets ?? new Asset[0]).SingleOrDefault(a => a != null &&
-            String.Equals((a.name ?? "").Replace(' ', '.'), name, StringComparison.OrdinalIgnoreCase));
+        var matches = (r.assets ?? new Asset[0]).Where(a => a != null &&
+            String.Equals((a.name ?? "").Replace(' ', '.'), name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (matches.Length > 1) throw new InvalidDataException("正式版包含多个同名 Windows 更新包");
+        r.Windows = matches.FirstOrDefault();
         return r;
     }
 
@@ -70,10 +66,9 @@ internal static class GitHubUpdates {
         using (var input = entry.Open())
         using (var output = File.Create(Path.Combine(dir, name))) Copy(input, output, limit);
     }
-    internal static string Prepare(Release r, string cache, out string hash) {
+    internal static string Prepare(Release r, string cache, GitHubNetwork network, Action<string> progress, out string hash) {
         var asset = r.Windows;
-        if (asset == null || !Regex.IsMatch(asset.digest ?? "", @"\Asha256:[0-9a-fA-F]{64}\z") || asset.size <= 0 || asset.size > Limit)
-            throw new InvalidDataException("此发行版缺少可校验的 Windows 更新包，请查看发布页");
+        RequireAsset(r);
         string digest = asset.digest.Substring(7).ToUpperInvariant();
         Directory.CreateDirectory(cache);
         string zip = Path.Combine(cache, digest + ".zip");
@@ -84,11 +79,7 @@ internal static class GitHubUpdates {
             bool valid = false;
             if (File.Exists(zip)) using (var f = File.OpenRead(zip)) valid = f.Length == asset.size && DockUpdates.Digest(f) == digest;
             if (!valid) {
-                using (var response = Request(Releases + "/download/" + Uri.EscapeDataString(r.tag_name) + "/" + Uri.EscapeDataString(asset.name)))
-                using (var input = response.GetResponseStream())
-                using (var output = File.Create(temp)) Copy(input, output, asset.size);
-                using (var f = File.OpenRead(temp))
-                    if (f.Length != asset.size || DockUpdates.Digest(f) != digest) throw new InvalidDataException("GitHub 附件校验失败");
+                GitHubDownload.Fetch(network, r, temp, digest, progress);
                 if (File.Exists(zip)) File.Replace(temp, zip, null); else File.Move(temp, zip);
             }
             using (var f = File.OpenRead(zip)) {

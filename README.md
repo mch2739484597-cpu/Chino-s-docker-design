@@ -1,6 +1,6 @@
 # Chino Docker design
 
-Windows 桌面 Dock，包含固定应用、多窗口预览、窗口动效、顶部状态栏和桌面恢复功能。
+Chino Docker design 为 Windows 10 和 Windows 11 提供桌面 Dock、窗口预览和顶部控制中心。把常用应用固定在 Dock 上，悬停预览同一应用的多个窗口，也可以从顶部栏查看 Wi-Fi、蓝牙和声音输出。控制中心随壁纸配色。
 
 ## 使用
 
@@ -12,7 +12,11 @@ Windows 桌面 Dock，包含固定应用、多窗口预览、窗口动效、顶�
 
 从 2.2.0 起，只有点击「设置 → 立即检查」并发现可安装的新版时，Dock 才弹出更新确认。选择「更新并重启 Dock」开始更新，选择「暂不更新」或关闭对话框即可继续使用当前版本。自动检查和后台下载可分别在设置中控制。开启自动检查后，Dock 会在启动时和运行期间每 30 分钟在后台检查版本。默认来源为本项目的 GitHub Releases，已选择本地或局域网更新目录的用户可点击「使用 GitHub」切换来源。
 
-发布时将正式版标签设为与安装包相同的版本（例如 `v2.2.0`），将打包脚本生成的 Windows ZIP 原样上传，并将该 Release 设为 Latest。客户端使用 GitHub 的附件摘要和包内更新清单校验安装程序。使用 2.1.27 或更早版本的用户需要先手动升级，之后即可在设置中检查 GitHub 更新。
+v2.2.2 默认开启「自动选择 GitHub 下载加速线路」。需要下载时，Dock 会读取同一更新包的小片段，比较 GitHub、GH-Proxy 和 GHFast 的速度。支持分段的线路可使用最多四个连接，设置页显示线路、进度和下载速度。文件中断或摘要不一致时会重试。速度取决于运营商、线路负载和发布端。
+
+如果检查版本或获取附件失败，打开「设置 → 自动更新」，点击「一键修复 GitHub 直连」。Dock 会读取正式版信息并试取 Windows ZIP 的实际内容，在本应用内保存可用的官方连接方式。检测涵盖免代理直连、Windows 当前网络设置、GitHub Releases 和附件 API。修复结果会显示在按钮下方。旧版本如果无法联网更新，可以从发行包手动升级到 v2.2.2，后续版本即可使用加速功能。
+
+发布时先构建 Windows ZIP，打包脚本会同时生成 `updates/release.json`。把源码和这份清单提交到仓库，在该提交上创建正式版标签（如 `v2.2.2`），将 Windows ZIP 原样上传到 Release 的 Assets，并设为 Latest。GitHub API 可用时，客户端直接使用其附件摘要。通过公共加速线路查询版本时，客户端还会读取同标签的仓库清单进行核对，依次尝试 GitHub Raw 与 jsDelivr。下载完毕后继续校验 ZIP 的 SHA-256、包内清单、安装程序摘要及版本。
 
 ## 报告问题
 
@@ -32,6 +36,7 @@ $env:LUMA_ZIG = 'C:\Tools\zig\zig.exe'
 # 用已安装的 Inno Setup 编译器编译，或将它加入 PATH 后执行
 ISCC.exe .\work\LumaDock.iss
 .\work\package-release.ps1
+python .\work\package-source.py
 ```
 
 work/ 包含桌面程序、原生组件、辅助程序与安装脚本。outputs/ 中的两份 HTML 和 work/tour/ 中的图片是安装器所需的离线指南资源。Windows 发行包和本地更新清单生成在 outputs/。项目版本同时写在 work/LumaDock.cs 和 work/LumaDock.iss 中。

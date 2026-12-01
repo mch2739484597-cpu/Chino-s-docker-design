@@ -63,3 +63,23 @@ try {
     Move-Item -LiteralPath $staging -Destination $target -Force
 } finally { if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging } }
 "Verified $($files.Count) files in $target"
+
+# Pin the release ZIP to the tagged source tree for clients whose GitHub API is unreachable.
+$manifestDir = Join-Path $root 'updates'
+[void][IO.Directory]::CreateDirectory($manifestDir)
+$asset = Get-Item -LiteralPath $target
+$descriptor = [ordered]@{
+    tag_name = "v$release"
+    draft = $false
+    prerelease = $false
+    assets = @([ordered]@{
+        name = $asset.Name.Replace(' ', '.')
+        size = $asset.Length
+        digest = 'sha256:' + (Get-FileSha256 $target).ToLowerInvariant()
+    })
+}
+$tempManifest = Join-Path $manifestDir ("release-" + [guid]::NewGuid() + ".tmp")
+try {
+    [IO.File]::WriteAllText($tempManifest, ($descriptor | ConvertTo-Json -Depth 4), [Text.Encoding]::ASCII)
+    Move-Item -LiteralPath $tempManifest -Destination (Join-Path $manifestDir 'release.json') -Force
+} finally { if (Test-Path -LiteralPath $tempManifest) { Remove-Item -LiteralPath $tempManifest } }

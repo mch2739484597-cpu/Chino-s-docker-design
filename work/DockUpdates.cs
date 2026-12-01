@@ -20,6 +20,10 @@ internal static class DockUpdates {
     static string Source(){return (string)Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,"Source","")??"";}
     static bool Option(string name,bool fallback){return Convert.ToInt32(Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,name,null)??(fallback?1:0))!=0;}
     static void Save(string name,object value){using(var k=Registry.CurrentUser.CreateSubKey(Key))k.SetValue(name,value);}
+    static GitHubNetwork Network(){
+        object route=Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,"OfficialRoute",0);
+        return new GitHubNetwork(Option("Accelerate",true),route is int?(int)route:0);
+    }
     static void Report(string value){status=value;if(Changed!=null)Changed(value);}
     internal static async void Startup(){
         await Task.Delay(2500);
@@ -48,19 +52,46 @@ internal static class DockUpdates {
             var box=new CheckBox{Content=pair.Item2,IsChecked=Option(name,true),Margin=new Thickness(0,4,0,2)};
             box.Click+=(s,e)=>Save(name,box.IsChecked==true?1:0);rows.Children.Add(box);
         }
+        var accelerate=new CheckBox{Content="自动选择 GitHub 下载加速线路",IsChecked=Option("Accelerate",true),Margin=new Thickness(0,4,0,2),
+            ToolTip="比较 GitHub、GH-Proxy 和 GHFast 的实际下载速度，支持分段的线路可并行下载。"};
+        accelerate.Click+=(s,e)=>Save("Accelerate",accelerate.IsChecked==true?1:0);rows.Children.Add(accelerate);
         var check=new Button{Content="立即检查",HorizontalAlignment=HorizontalAlignment.Left};
         check.Click+=async(s,e)=>{
             check.IsEnabled=false;
             try{await Check(window);}finally{check.IsEnabled=true;}
         };
         var actions=new WrapPanel();actions.Children.Add(check);
+        var repair=new Button{Content="一键修复 GitHub 直连",Margin=new Thickness(6,0,0,0),
+            ToolTip="检测版本接口和更新包，在 Dock 内保存可用的 GitHub 官方连接方式。"};
+        var repairStatus=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.85,Visibility=Visibility.Collapsed};
+        bool repairing=false;
+        repair.Click+=async(s,e)=>{
+            if(repairing)return;
+            repairing=true;repair.IsEnabled=false;
+            repairStatus.Text="正在检测 GitHub 官方版本接口与更新包直连…";repairStatus.Visibility=Visibility.Visible;
+            try{
+                var network=Network();
+                int profile=await Task.Run(()=>network.Repair());
+                if(!window.IsVisible||Source().Length!=0)return;
+                Save("OfficialRoute",profile);
+                string entry=(profile&2)!=0?"GitHub 附件 API":"GitHub Releases";
+                repairStatus.Text=(profile&1)!=0?"直连验证通过，Dock 已保存官方线路 · "+entry:
+                    "免代理直连未通过，已恢复可用的系统网络线路 · "+entry;
+                RunLog.Event("update.repair","profile="+profile);
+            }catch(Exception ex){
+                if(window.IsVisible&&Source().Length==0)repairStatus.Text=ex.Message;
+                RunLog.Error("update.repair.failed",ex);
+            }finally{repairing=false;repair.IsEnabled=Source().Length==0;}
+        };actions.Children.Add(repair);
         var details=new Button{Content="查看发布说明",Margin=new Thickness(6,0,0,0)};
         details.Click+=(s,e)=>{try{if(release!=null)Process.Start(new ProcessStartInfo(release.Page){UseShellExecute=true});}catch(Exception ex){Report(ex.Message);}};
         actions.Children.Add(details);rows.Children.Add(actions);
         var label=new TextBlock{Text=status,TextWrapping=TextWrapping.Wrap,Opacity=.8};
         Action<string> update=t=>{label.Text=t;path.Text=SourceLabel();
+            bool online=Source().Length==0;accelerate.IsEnabled=online;repair.IsEnabled=online&&!repairing;
+            if(!online)repairStatus.Visibility=Visibility.Collapsed;
             details.Visibility=release!=null?Visibility.Visible:Visibility.Collapsed;};
-        update(status);Changed+=update;window.Closed+=(s,e)=>Changed-=update;rows.Children.Add(label);
+        update(status);Changed+=update;window.Closed+=(s,e)=>Changed-=update;rows.Children.Add(repairStatus);rows.Children.Add(label);
     }
     internal static string ReadIndex(string folder,out Version version){
         var lines=File.ReadAllLines(Path.Combine(folder,Index));
@@ -125,10 +156,11 @@ internal static class DockUpdates {
             if(!active())return;
             RunLog.Event("update.check");Report("正在检查更新…");
             GitHubUpdates.Release remote=null;
+            var network=folder.Length==0?Network():null;
             Version version=null;
             string hash=null;
             if(folder.Length==0){
-                remote=await Task.Run(()=>GitHubUpdates.Latest());version=remote.Version;
+                remote=await Task.Run(()=>network.Latest());version=remote.Version;
             }else hash=await Task.Run(()=>ReadIndex(folder,out version));
             if(!active())return;
             var current=new Version(FileVersionInfo.GetVersionInfo(Assembly.GetExecutingAssembly().Location).FileVersion.Trim());
@@ -141,7 +173,12 @@ internal static class DockUpdates {
             }else if(!ConfirmUpdate(owner,current,version)||!active())return;
             Report("正在准备更新包 v"+version.ToString(3));
             string cache=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LumaDock","Updates");
-            string file=await Task.Run(()=>remote==null?Download(folder,version,hash,cache):GitHubUpdates.Prepare(remote,cache,out hash));
+            var ui=System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            bool downloading=true;
+            Action<string> progress=text=>ui.BeginInvoke(new Action(()=>{if(downloading&&active())Report(text);}));
+            string file;
+            try{file=await Task.Run(()=>remote==null?Download(folder,version,hash,cache):GitHubUpdates.Prepare(remote,cache,network,progress,out hash));}
+            finally{downloading=false;}
             RunLog.Event("update.package-verified","version="+version);
             if(!active())return;
             if(background){Report("新版 v"+version.ToString(3)+" 已准备好，点「立即检查」可选择更新。");return;}
