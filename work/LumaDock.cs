@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.2.0.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.2.1.0")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 

@@ -271,7 +271,11 @@ internal sealed class ShellBars : Window {
             win.Left=Left+ActualWidth-win.Width-8;win.Top=Top+Height+5;
             var surface=Frost.Frame(win,this,PanelGlass.DockTint,new Thickness(18),quick);
             frame=surface;
-            if(quick)surface.Child=new QuickControls(win);
+            if(quick){
+                var wash=new Border{CornerRadius=new CornerRadius(21),Margin=new Thickness(2),Padding=new Thickness(16),Child=new QuickControls(win)};
+                wash.SetResourceReference(Border.BackgroundProperty,"QuickPanelTint");
+                surface.Padding=new Thickness(0);surface.Child=wash;
+            }
             else{
                 var stack=new StackPanel();surface.Child=stack;
                 stack.Children.Add(new TextBlock{Text=title,FontSize=19,Margin=new Thickness(0,0,0,9)});

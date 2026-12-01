@@ -9,7 +9,17 @@ using Drawing=System.Drawing;
 
 // Use the scene before the popup is shown, so only diffuse colour passes through the glass.
 internal static class PanelGlass {
-    internal static Color DockTint=Color.FromRgb(117,132,158);
+    static Color dockTint=Color.FromRgb(117,132,158);
+    internal static event Action<Color> DockTintChanged;
+    internal static Color DockTint{
+        get{return dockTint;}
+        set{
+            if(value==dockTint)return;
+            dockTint=value;
+            var changed=DockTintChanged;
+            if(changed!=null)changed(value);
+        }
+    }
     internal const double CardRadius=18;
     static readonly int[] kernel={1,6,15,20,15,6,1};
     static void Diffuse(Drawing.Bitmap bitmap){

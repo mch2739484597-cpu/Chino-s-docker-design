@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
@@ -9,9 +10,8 @@ using System.Windows.Automation;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using Windows.Devices.Bluetooth;
-using Windows.Devices.Enumeration;
 using Windows.Devices.Radios;
+using Windows.Networking.Connectivity;
 
 internal sealed class QuickControls : DockPanel {
     readonly Window window;
@@ -51,6 +51,8 @@ internal sealed class QuickControls : DockPanel {
             Visibility='{TemplateBinding ComputedVerticalScrollBarVisibility}'/>
     </Grid></ControlTemplate>");
     int page;
+    static readonly DependencyProperty ActiveControlProperty=DependencyProperty.RegisterAttached(
+        "ActiveControl",typeof(bool),typeof(QuickControls),new PropertyMetadata(false));
     static SolidColorBrush Ink(byte a){return new SolidColorBrush(Color.FromArgb(a,225,237,255));}
     internal static Button ActionButton(string text,Action click){
         var b=new Button{Content=text,Background=PanelGlass.ControlFill(false),BorderBrush=Ink(24),BorderThickness=new Thickness(1),Padding=new Thickness(11,8,11,8),Margin=new Thickness(2),Cursor=Cursors.Hand,HorizontalContentAlignment=HorizontalAlignment.Left,VerticalContentAlignment=VerticalAlignment.Center};
@@ -60,15 +62,38 @@ internal sealed class QuickControls : DockPanel {
         rim.SetValue(Border.BorderThicknessProperty,new TemplateBindingExtension(Control.BorderThicknessProperty));rim.SetValue(Border.PaddingProperty,new TemplateBindingExtension(Control.PaddingProperty));
         var content=new FrameworkElementFactory(typeof(ContentPresenter));content.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);content.SetValue(FrameworkElement.HorizontalAlignmentProperty,new TemplateBindingExtension(Control.HorizontalContentAlignmentProperty));rim.AppendChild(content);
         var template=new ControlTemplate(typeof(Button)){VisualTree=rim};var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};
-        hover.Setters.Add(new Setter(Border.BackgroundProperty,new DynamicResourceExtension("PanelHover"),"Rim"));template.Triggers.Add(hover);b.Template=template;
+        hover.Setters.Add(new Setter(Border.BackgroundProperty,new DynamicResourceExtension("PanelHover"),"Rim"));template.Triggers.Add(hover);
+        var activeHover=new MultiTrigger();
+        activeHover.Conditions.Add(new System.Windows.Condition(ActiveControlProperty,true));
+        activeHover.Conditions.Add(new System.Windows.Condition(UIElement.IsMouseOverProperty,true));
+        activeHover.Setters.Add(new Setter(Border.BackgroundProperty,new DynamicResourceExtension("QuickActiveHover"),"Rim"));
+        template.Triggers.Add(activeHover);b.Template=template;
         AutomationProperties.SetName(b,text);b.Click+=(s,e)=>click();return b;
     }
     public QuickControls(Window window){
         this.window=window;Children.Add(pages);
+        ApplyPalette(PanelGlass.DockTint);
+        PanelGlass.DockTintChanged+=ApplyPalette;
         pages.SizeChanged+=(s,e)=>ArrangeSlide((double)GetValue(SlideFractionProperty));
         audioPoll.Tick+=(s,e)=>{if(syncAudio!=null)syncAudio();};
-        window.Closed+=(s,e)=>{page++;audioPoll.Stop();};
+        window.Closed+=(s,e)=>{page++;audioPoll.Stop();PanelGlass.DockTintChanged-=ApplyPalette;};
         Home();
+    }
+    static double Luminance(Color color){return .2126*color.ScR+.7152*color.ScG+.0722*color.ScB;}
+    void ApplyPalette(Color tint){
+        var ink=window.TryFindResource("PanelInk") as SolidColorBrush;
+        bool darkPanel=ink!=null?Luminance(ink.Color)>.5:Luminance(tint)<.25;
+        var fill=tint;
+        // Keep the wallpaper hue, including neutral wallpapers, while separating the active tile from the glass.
+        if(darkPanel){
+            while(Luminance(fill)<.32)fill=WallpaperTint.Mix(fill,Colors.White,.13,255);
+        }else{
+            while(Luminance(fill)>.14)fill=WallpaperTint.Mix(fill,Colors.Black,.13,255);
+        }
+        window.Resources["QuickActiveFill"]=new SolidColorBrush(fill);
+        window.Resources["QuickActiveInk"]=darkPanel?new SolidColorBrush(Color.FromRgb(16,20,27)):Brushes.White;
+        window.Resources["QuickActiveHover"]=new SolidColorBrush(WallpaperTint.Mix(fill,darkPanel?Colors.White:Colors.Black,.14,255));
+        window.Resources["QuickPanelTint"]=new SolidColorBrush(WallpaperTint.Mix(tint,darkPanel?Colors.Black:Colors.White,.44,97));
     }
     int Begin(string name){
         audioPoll.Stop();syncAudio=null;
@@ -103,12 +128,84 @@ internal sealed class QuickControls : DockPanel {
         return ticket;
     }
     void Settings(string uri){window.Close();Process.Start("explorer.exe",uri);}
-    void Note(string text){list.Children.Add(new TextBlock{Text=text,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(6,5,2,5)});}
-    static Button Tile(string glyph,string label,Action open){
-        var b=ActionButton(label,open);
-        b.Background=PanelGlass.ControlFill(true);
-        var icon=new TextBlock{Text=glyph,FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=19};
-        b.Content=new StackPanel{Children={icon,new TextBlock{Text=label+"   ›",FontSize=14,Margin=new Thickness(0,5,0,0)}}};return b;
+    void Note(string text){ListNote(list,text);}
+    static readonly Brush IdleFill=PanelGlass.ControlFill(false);
+    static readonly Style OnText=new Style(typeof(TextBlock)){Setters={new Setter(TextBlock.ForegroundProperty,new DynamicResourceExtension("QuickActiveInk"))}};
+    static void SetActive(Button button,bool active){
+        if((bool)button.GetValue(ActiveControlProperty)==active)return;
+        button.SetValue(ActiveControlProperty,active);
+        if(active){
+            button.SetResourceReference(Control.BackgroundProperty,"QuickActiveFill");
+            button.SetResourceReference(Control.ForegroundProperty,"QuickActiveInk");
+            button.Resources[typeof(TextBlock)]=OnText;
+        }else{
+            button.Background=IdleFill;
+            button.SetResourceReference(Control.ForegroundProperty,"PanelInk");
+            button.Resources.Remove(typeof(TextBlock));
+        }
+    }
+    sealed class ConnectionTile {
+        internal readonly Button Button;
+        readonly TextBlock subtitle=new TextBlock{FontSize=11.5,Opacity=.92,TextTrimming=TextTrimming.CharacterEllipsis,
+            TextWrapping=TextWrapping.NoWrap,Visibility=Visibility.Collapsed};
+        internal ConnectionTile(string glyph,string label,Action open){
+            Button=ActionButton(label,open);
+            Button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            Button.Padding=new Thickness(9,4,8,4);Button.MinHeight=54;
+            var body=new DockPanel();
+            var icon=new TextBlock{Text=glyph,FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=19,
+                Margin=new Thickness(0,0,8,0),VerticalAlignment=VerticalAlignment.Center};
+            var arrow=new TextBlock{Text="›",FontSize=16,Opacity=.8,Margin=new Thickness(4,0,0,0),VerticalAlignment=VerticalAlignment.Center};
+            SetDock(icon,System.Windows.Controls.Dock.Left);SetDock(arrow,System.Windows.Controls.Dock.Right);
+            body.Children.Add(icon);body.Children.Add(arrow);
+            body.Children.Add(new StackPanel{VerticalAlignment=VerticalAlignment.Center,Children={
+                new TextBlock{Text=label,FontSize=14,FontWeight=FontWeights.SemiBold},subtitle}});
+            Button.Content=body;
+        }
+        internal void Update(bool? enabled,string name,string info){
+            bool named=enabled!=false&&!String.IsNullOrWhiteSpace(name);
+            subtitle.Text=named?SingleLine(name):"";
+            subtitle.Visibility=named?Visibility.Visible:Visibility.Collapsed;
+            SetActive(Button,enabled==true);
+            string status=enabled==true?"已开启":enabled==false?"已关闭":"状态不可用";
+            if(!String.IsNullOrEmpty(info))status+=" · "+info;
+            AutomationProperties.SetItemStatus(Button,status);
+            Button.ToolTip=AutomationProperties.GetName(Button)+" · "+status;
+        }
+    }
+    static string SingleLine(string name){return name.Replace('\r',' ').Replace('\n',' ').Replace('\t',' ');}
+    static Button DeviceRow(string name,string status,bool active,Action click){
+        var button=ActionButton(String.IsNullOrEmpty(status)?name:name+"  ·  "+status,click);
+        button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        var body=new DockPanel();
+        if(!String.IsNullOrEmpty(status)){
+            var badge=new TextBlock{Text=status,FontSize=12,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,0,0,0)};
+            SetDock(badge,System.Windows.Controls.Dock.Right);body.Children.Add(badge);
+        }
+        body.Children.Add(new TextBlock{Text=SingleLine(name),TextTrimming=TextTrimming.CharacterEllipsis});
+        button.Content=body;button.ToolTip=AutomationProperties.GetName(button);
+        ToolTipService.SetShowOnDisabled(button,true);
+        SetActive(button,active);
+        return button;
+    }
+    // Each view has one outstanding read per source. Ignore replies after navigation or close.
+    async void WatchPage<T>(int ticket,Func<Task<T>> read,Action<T> show) where T:class{
+        while(ticket==page){
+            T result=null;
+            try{result=await read();}catch(Exception){/* Windows may revoke access or remove a device. */}
+            if(ticket!=page)return;
+            show(result);
+            await Task.Delay(3500);
+        }
+    }
+    static bool? AirplaneMode(){
+        try{
+            object state=Microsoft.Win32.Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState","",null);
+            if(Equals(state,1))return true;
+            if(Equals(state,0))return false;
+        }catch(System.Security.SecurityException){}catch(UnauthorizedAccessException){}catch(System.IO.IOException){}
+        return null;
     }
     static readonly ControlTemplate SliderSkin=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(
 @"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='{x:Type Slider}'>
@@ -116,7 +213,7 @@ internal sealed class QuickControls : DockPanel {
         <Border Height='6' Margin='7,0' Background='#489DAAC6' CornerRadius='3'/>
         <Track x:Name='PART_Track' VerticalAlignment='Center'>
             <Track.DecreaseRepeatButton><RepeatButton Command='{x:Static Slider.DecreaseLarge}' Focusable='False'>
-                <RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border Margin='7,0,-5,0' Height='6' CornerRadius='3' Background='{DynamicResource PanelInk}' Opacity='.72'/></ControlTemplate></RepeatButton.Template>
+                <RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border Margin='7,0,-5,0' Height='6' CornerRadius='3' Background='{DynamicResource QuickActiveFill}'/></ControlTemplate></RepeatButton.Template>
             </RepeatButton></Track.DecreaseRepeatButton>
             <Track.Thumb><Thumb Width='15' Height='15'><Thumb.Template><ControlTemplate TargetType='Thumb'>
                 <Border CornerRadius='8' BorderThickness='1' BorderBrush='#EFFFFFFF'><Border.Background>
@@ -144,8 +241,10 @@ internal sealed class QuickControls : DockPanel {
         AutomationProperties.SetName(s,name);return s;
     }
     void Home(){
-        Begin("控制中心");
-        list.Children.Add(new UniformGrid{Rows=1,Columns=2,Children={Tile("\uE701","Wi-Fi",Wifi),Tile("\uE702","蓝牙",Bluetooth)}});
+        int ticket=Begin("控制中心");
+        var wifi=new ConnectionTile("\uE701","Wi-Fi",Wifi);
+        var bluetooth=new ConnectionTile("\uE702","蓝牙",Bluetooth);
+        list.Children.Add(new UniformGrid{Rows=1,Columns=2,Children={wifi.Button,bluetooth.Button}});
         list.Children.Add(ActionButton("声音输出    ›",Sound));
         var volume=LevelSlider("音量");
         var mute=ActionButton("静音",()=>{try{AudioStatus.ToggleMute();syncAudio();}catch(Exception){Note("音频设备不可用");}});
@@ -157,22 +256,42 @@ internal sealed class QuickControls : DockPanel {
                 syncing=true;bool silent;int level=AudioStatus.ReadLevel(out silent);
                 volume.Value=silent?0:level;
                 string label=silent?"取消静音":"静音";mute.Content=label;AutomationProperties.SetName(mute,label);
-            }catch(Exception){volume.IsEnabled=false;mute.IsEnabled=false;}finally{syncing=false;}
+                SetActive(mute,silent);volume.IsEnabled=true;mute.IsEnabled=true;
+            }catch(Exception){SetActive(mute,false);volume.IsEnabled=false;mute.IsEnabled=false;}finally{syncing=false;}
         };
         syncAudio();audioPoll.Start();
         volume.ValueChanged+=(s,e)=>{if(!syncing)try{
-            AudioStatus.SetLevel(e.NewValue);string label=e.NewValue==0?"取消静音":"静音";mute.Content=label;AutomationProperties.SetName(mute,label);
+            AudioStatus.SetLevel(e.NewValue);string label=e.NewValue==0?"取消静音":"静音";mute.Content=label;AutomationProperties.SetName(mute,label);SetActive(mute,e.NewValue==0);
         }catch(Exception){volume.IsEnabled=false;}};
         var brightness=new DockPanel{Margin=new Thickness(0,2,0,1)};
         var display=ActionButton("亮度",()=>Settings("ms-settings:display"));SetDock(display,System.Windows.Controls.Dock.Left);brightness.Children.Add(display);
         var slider=LevelSlider("亮度");slider.IsEnabled=false;brightness.Children.Add(slider);list.Children.Add(brightness);ReadBrightness(slider,page);
         var options=new UniformGrid{Rows=1,Columns=3};list.Children.Add(options);
-        options.Children.Add(ActionButton("飞行模式",()=>Settings("ms-settings:network-airplanemode")));
+        var airplane=ActionButton("飞行模式",()=>Settings("ms-settings:network-airplanemode"));
+        options.Children.Add(airplane);
         options.Children.Add(ActionButton("辅助功能",()=>Settings("ms-settings:easeofaccess")));
         options.Children.Add(ActionButton("电源",()=>Settings("ms-settings:powersleep")));
         var power=System.Windows.Forms.SystemInformation.PowerStatus;
         if(power.BatteryLifePercent>=0 && power.BatteryLifePercent<=1 && power.BatteryChargeStatus!=System.Windows.Forms.BatteryChargeStatus.NoSystemBattery)
             list.Children.Add(new TextBlock{Text="电池   "+Math.Round(power.BatteryLifePercent*100)+"%"+(power.PowerLineStatus==System.Windows.Forms.PowerLineStatus.Online?"   ·   已接通电源":""),FontSize=12,Margin=new Thickness(6,10,0,0)});
+        WatchPage(ticket,()=>Task.Run(()=>Wireless.Current()),state=>{
+            string name=state==null?null:state.TileName;
+            string info=null;
+            if(!String.IsNullOrWhiteSpace(name))info="已连接 "+name;
+            else if(state!=null && state.Level!=NetworkConnectivityLevel.None)
+                info=state.Level==NetworkConnectivityLevel.InternetAccess?"已连接":"已连接局域网，暂无 Internet";
+            wifi.Update(state==null?null:state.Enabled,name,info);
+            bool? flight=AirplaneMode();
+            SetActive(airplane,flight==true);
+            string flightStatus=flight==true?"已开启":flight==false?"已关闭":"状态不可用";
+            airplane.ToolTip="飞行模式 · "+flightStatus;AutomationProperties.SetItemStatus(airplane,flightStatus);
+        });
+        WatchPage(ticket,()=>Task.Run(()=>BluetoothStatus.Read(false)),state=>{
+            string names=state==null?null:String.Join("、",state.Connected);
+            string info=!String.IsNullOrEmpty(names)?"已连接 "+names:null;
+            if(info==null && state!=null && state.Enabled==true && state.ConnectionsKnown)info="未连接设备";
+            bluetooth.Update(state==null?null:state.Enabled,names,info);
+        });
     }
     async void ReadBrightness(Slider slider,int ticket){
         try{
@@ -215,57 +334,86 @@ internal sealed class QuickControls : DockPanel {
             var devices=await Task.Run(()=>AudioStatus.Outputs());if(ticket!=page)return;
             foreach(var item in devices){
                 var target=item;
-                list.Children.Add(ActionButton((item.Current?"✓   ":"      ")+item.Name,()=>{
+                var button=ActionButton((item.Current?"✓   ":"      ")+item.Name,()=>{
                     try{AudioStatus.Select(target.Id);Sound();}catch(Exception){Note("Windows 未能切换该输出设备");}
-                }));
+                });
+                SetActive(button,item.Current);list.Children.Add(button);
             }
             if(devices.Count==0)Note("未找到可用的输出设备");
         }catch(Exception){if(ticket==page)Note("请在声音设置中选择输出设备");}
     }
-    async void Wifi(){
+    static void ListNote(StackPanel rows,string text){
+        rows.Children.Add(new TextBlock{Text=text,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(6,5,2,5)});
+    }
+    void Wifi(){
         int ticket=Begin("Wi-Fi");
         list.Children.Add(ActionButton("管理 Wi-Fi 网络",()=>Settings("ms-settings:network-wifi")));
-        try{
-            var networks=await Task.Run(()=>Wireless.Choices());if(ticket!=page)return;
-            if(networks.Any(n=>n.KnownOnly))Note("已保存的网络 · 可用性由 Windows 确认");
+        var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(6,4,2,4),Visibility=Visibility.Collapsed};
+        var rows=new StackPanel();list.Children.Add(feedback);list.Children.Add(rows);
+        List<Wireless.Choice> previous=null;
+        string requested=null;
+        WatchPage(ticket,()=>Task.Run(()=>Wireless.Choices()),networks=>{
+            if(networks!=null && requested!=null && networks.Any(n=>n.Connected && n.Name==requested)){
+                requested=null;feedback.Visibility=Visibility.Collapsed;
+            }
+            if(networks!=null && previous!=null && previous.Count==networks.Count && previous.Zip(networks,(a,b)=>
+                a.Adapter==b.Adapter && a.Name==b.Name && a.Profile==b.Profile && a.Connected==b.Connected && a.KnownOnly==b.KnownOnly).All(equal=>equal))return;
+            previous=networks;rows.Children.Clear();
+            if(networks==null){ListNote(rows,"Windows 未提供无线网络列表，请在网络设置中查看");return;}
+            if(networks.Any(n=>n.KnownOnly))ListNote(rows,"已保存的网络 · 可用性由 Windows 确认");
             foreach(var network in networks){
                 var target=network;
-                var row=ActionButton(network.Name+(network.Connected?"  ·  已连接":String.IsNullOrEmpty(network.Profile)?"  ·  Windows 连接":""),
+                var row=DeviceRow(network.Name,network.Connected?"已连接":String.IsNullOrEmpty(network.Profile)?"Windows 连接":"",network.Connected,
                     async ()=>{
                         if(String.IsNullOrEmpty(target.Profile)){Settings("ms-settings:network-wifi");return;}
                         try{
-                            Wireless.Connect(target);
-                            Note("已请求连接 "+target.Name);
-                            await Task.Delay(2100);if(ticket==page)Wifi();
-                        }catch(Exception){if(ticket==page)Note("未能连接，可在网络设置中重试");}
+                            await Task.Run(()=>Wireless.Connect(target));
+                            if(ticket!=page)return;
+                            requested=target.Name;feedback.Text="已请求连接 "+target.Name;
+                        }catch(Exception){if(ticket!=page)return;feedback.Text="未能连接，可在网络设置中重试";}
+                        feedback.Visibility=Visibility.Visible;
                     });
-                row.IsEnabled=!network.Connected;list.Children.Add(row);
+                row.IsEnabled=!network.Connected;rows.Children.Add(row);
             }
-            if(networks.Count==0)Note("未发现网络，可在 Windows 中检查无线开关");
-        }catch(Exception){if(ticket==page)Note("Windows 未提供无线网络列表，请在网络设置中查看");}
+            if(networks.Count==0)ListNote(rows,"未发现网络，可在 Windows 中检查无线开关");
+        });
     }
-    async void Bluetooth(){
+    void Bluetooth(){
         int ticket=Begin("蓝牙");list.Children.Add(ActionButton("配对或管理设备    ›",()=>Settings("ms-settings:bluetooth")));
-        try{
-            var radios=await Desktop.Result<System.Collections.Generic.IReadOnlyList<Radio>>(Radio.GetRadiosAsync());if(ticket!=page)return;
-            var radio=radios.FirstOrDefault(r=>r.Kind==RadioKind.Bluetooth);
-            if(radio!=null){
-                bool on=radio.State==RadioState.On;
-                list.Children.Add(ActionButton(on?"蓝牙已开启  ·  关闭":"蓝牙已关闭  ·  开启",async ()=>{
-                    try{var result=await Desktop.Result<RadioAccessStatus>(radio.SetStateAsync(on?RadioState.Off:RadioState.On));if(ticket==page){if(result==RadioAccessStatus.Allowed)Bluetooth();else Note("请在 Windows 蓝牙设置中切换开关");}}
-                    catch(Exception){if(ticket==page)Note("蓝牙开关不可用");}
-                }));
+        BluetoothStatus previous=null;
+        bool switching=false;
+        var toggle=ActionButton("蓝牙",async ()=>{
+            if(switching || previous==null || previous.Switch==null)return;
+            switching=true;
+            try{
+                var radio=previous.Switch;
+                var state=radio.State==RadioState.On?RadioState.Off:RadioState.On;
+                var result=await Desktop.Result<RadioAccessStatus>(radio.SetStateAsync(state));
+                if(ticket!=page)return;
+                if(result==RadioAccessStatus.Allowed)Bluetooth();
+                else Note("请在 Windows 蓝牙设置中切换开关");
+            }catch(Exception){if(ticket==page)Note("蓝牙开关不可用");}finally{switching=false;}
+        });
+        toggle.Visibility=Visibility.Collapsed;list.Children.Add(toggle);
+        var rows=new StackPanel();list.Children.Add(rows);
+        WatchPage(ticket,()=>Task.Run(()=>BluetoothStatus.Read(true)),state=>{
+            toggle.Visibility=state!=null && state.Switch!=null?Visibility.Visible:Visibility.Collapsed;
+            if(toggle.Visibility==Visibility.Visible){
+                bool on=state.Enabled==true;
+                toggle.IsEnabled=state.CanSwitch;
+                string text=state.CanSwitch?(on?"蓝牙已开启  ·  关闭":"蓝牙已关闭  ·  开启"):"蓝牙开关不可用";
+                toggle.Content=text;AutomationProperties.SetName(toggle,text);SetActive(toggle,on);
             }
-            var props=new[]{"System.Devices.Aep.IsConnected"};
-            var classic=Desktop.Result<DeviceInformationCollection>(DeviceInformation.FindAllAsync(BluetoothDevice.GetDeviceSelectorFromPairingState(true),props));
-            var le=Desktop.Result<DeviceInformationCollection>(DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),props));
-            var all=await Task.WhenAll(classic,le);if(ticket!=page)return;
-            var items=all.SelectMany(x=>x).Where(d=>!String.IsNullOrWhiteSpace(d.Name)).GroupBy(d=>d.Name).OrderBy(g=>g.Key).ToList();
-            foreach(var group in items){
-                bool connected=group.Any(d=>{object v;return d.Properties.TryGetValue(props[0],out v)&&v is bool&&(bool)v;});
-                list.Children.Add(ActionButton(group.Key+(connected?"  ·  已连接":"  ·  已配对"),()=>Settings("ms-settings:bluetooth")));
-            }
-            if(items.Count==0)Note("暂无已配对设备");
-        }catch(Exception){if(ticket==page)Note("请在蓝牙设置中查看设备");}
+            var before=previous;previous=state;
+            if(state!=null && before!=null && state.Connected.SequenceEqual(before.Connected) && state.Paired.SequenceEqual(before.Paired)
+                && state.PairingsKnown==before.PairingsKnown && state.ConnectionsKnown==before.ConnectionsKnown)return;
+            rows.Children.Clear();
+            if(state==null){ListNote(rows,"请在蓝牙设置中查看设备");return;}
+            foreach(string name in state.Connected)
+                rows.Children.Add(DeviceRow(name,"已连接",true,()=>Settings("ms-settings:bluetooth")));
+            foreach(string name in state.Paired)
+                rows.Children.Add(DeviceRow(name,"已配对",false,()=>Settings("ms-settings:bluetooth")));
+            if(rows.Children.Count==0)ListNote(rows,state.PairingsKnown&&state.ConnectionsKnown?"暂无已配对或连接的设备":"请在蓝牙设置中查看设备");
+        });
     }
 }
