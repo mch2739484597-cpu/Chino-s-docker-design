@@ -11,10 +11,11 @@ using Microsoft.Win32;
 
 internal static class DockUpdates {
     const string Key=@"Software\LumaDock\Updates";
-    const string Package="Chino Docker design-Setup.exe";
-    const string Index="ChinoDock.update";
-    static int busy;
-    static string status="请选择你信任的本地更新目录或局域网共享文件夹。";
+    internal const string Package="Chino Docker design-Setup.exe";
+    internal const string Index="ChinoDock.update";
+    static readonly SemaphoreSlim checks=new SemaphoreSlim(1,1);
+    static string status="可检查是否有新版本。";
+    static GitHubUpdates.Release release;
     static event Action<string> Changed;
     static string Source(){return (string)Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,"Source","")??"";}
     static bool Option(string name,bool fallback){return Convert.ToInt32(Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,name,null)??(fallback?1:0))!=0;}
@@ -22,30 +23,57 @@ internal static class DockUpdates {
     static void Report(string value){status=value;if(Changed!=null)Changed(value);}
     internal static async void Startup(){
         await Task.Delay(2500);
-        if(Option("Check",true)&&Source().Length!=0)await Check();
+        while(true){
+            if(Option("Check",true))await Check(null);
+            await Task.Delay(TimeSpan.FromMinutes(30));
+        }
     }
+    static void ResetSource(string folder){
+        Save("Source",folder);release=null;
+        Report("更新来源已保存");
+    }
+    static string SourceLabel(){return Source().Length==0?"更新来源：GitHub 正式版":"更新来源："+Source();}
     internal static void AddSettings(StackPanel rows,Window window){
-        var path=new TextBlock{Text=Source(),TextWrapping=TextWrapping.Wrap};
+        var path=new TextBlock{Text=SourceLabel(),TextWrapping=TextWrapping.Wrap};
+        var sources=new WrapPanel();
+        var github=new Button{Content="使用 GitHub",Margin=new Thickness(0,0,6,0)};
+        github.Click+=(s,e)=>ResetSource("");sources.Children.Add(github);
         var select=new Button{Content="选择可信更新文件夹…",HorizontalAlignment=HorizontalAlignment.Left};
-        select.Click+=(s,e)=>{using(var pick=new System.Windows.Forms.FolderBrowserDialog{Description="选择发布者维护的目录。启用静默安装后将运行其中的新版本安装包。"}){
-            if(pick.ShowDialog()==System.Windows.Forms.DialogResult.OK){Save("Source",pick.SelectedPath);path.Text=pick.SelectedPath;Report("更新目录已保存");}
+        select.Click+=(s,e)=>{using(var pick=new System.Windows.Forms.FolderBrowserDialog{Description="选择发布者维护的本地或局域网更新目录。"}){
+            if(pick.ShowDialog()==System.Windows.Forms.DialogResult.OK)ResetSource(pick.SelectedPath);
         }};
-        rows.Children.Add(select);rows.Children.Add(path);
-        foreach(var pair in new[]{Tuple.Create("Check","启动时自动检查新版本"),Tuple.Create("Download","发现新版本后自动后台下载更新包"),Tuple.Create("Install","下载完成后自动静默安装并重启软件")}){
+        sources.Children.Add(select);rows.Children.Add(path);rows.Children.Add(sources);
+        foreach(var pair in new[]{Tuple.Create("Check","启动时及运行中自动检查新版本"),Tuple.Create("Download","发现新版本后自动后台下载更新包")}){
             string name=pair.Item1;
-            var box=new CheckBox{Content=pair.Item2,IsChecked=Option(name,name!="Install"),Margin=new Thickness(0,4,0,2)};
+            var box=new CheckBox{Content=pair.Item2,IsChecked=Option(name,true),Margin=new Thickness(0,4,0,2)};
             box.Click+=(s,e)=>Save(name,box.IsChecked==true?1:0);rows.Children.Add(box);
         }
         var check=new Button{Content="立即检查",HorizontalAlignment=HorizontalAlignment.Left};
-        check.Click+=async(s,e)=>await Check();rows.Children.Add(check);
+        check.Click+=async(s,e)=>{
+            check.IsEnabled=false;
+            try{await Check(window);}finally{check.IsEnabled=true;}
+        };
+        var actions=new WrapPanel();actions.Children.Add(check);
+        var details=new Button{Content="查看发布说明",Margin=new Thickness(6,0,0,0)};
+        details.Click+=(s,e)=>{try{if(release!=null)Process.Start(new ProcessStartInfo(release.Page){UseShellExecute=true});}catch(Exception ex){Report(ex.Message);}};
+        actions.Children.Add(details);rows.Children.Add(actions);
         var label=new TextBlock{Text=status,TextWrapping=TextWrapping.Wrap,Opacity=.8};
-        Action<string> update=t=>label.Text=t;Changed+=update;window.Closed+=(s,e)=>Changed-=update;rows.Children.Add(label);
+        Action<string> update=t=>{label.Text=t;path.Text=SourceLabel();
+            details.Visibility=release!=null?Visibility.Visible:Visibility.Collapsed;};
+        update(status);Changed+=update;window.Closed+=(s,e)=>Changed-=update;rows.Children.Add(label);
     }
-    static string Digest(Stream file){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(file)).Replace("-","");}
-    static string Download(string folder,Version version,string hash,string cache){
+    internal static string ReadIndex(string folder,out Version version){
+        var lines=File.ReadAllLines(Path.Combine(folder,Index));
+        if(lines.Length!=2||!Version.TryParse(lines[0],out version)||version.Revision<0||
+            !System.Text.RegularExpressions.Regex.IsMatch(lines[1],@"\A[0-9A-Fa-f]{64}\z"))throw new InvalidDataException("无效的更新清单");
+        return lines[1].ToUpperInvariant();
+    }
+    internal static string Digest(Stream file){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(file)).Replace("-","");}
+    internal static string Download(string folder,Version version,string hash,string cache){
         Directory.CreateDirectory(cache);
         string final=Path.Combine(cache,version+"-"+hash+".exe");
-        if(File.Exists(final)){using(var file=File.OpenRead(final)){if(Digest(file)==hash)return final;}}
+        if(File.Exists(final)){using(var file=File.OpenRead(final)){Version cached;
+            if(Digest(file)==hash&&Version.TryParse(FileVersionInfo.GetVersionInfo(final).FileVersion,out cached)&&cached==version)return final;}}
         string temp=Path.Combine(cache,Guid.NewGuid()+".tmp");
         try{
             File.Copy(Path.Combine(folder,Package),temp);
@@ -69,37 +97,64 @@ internal static class DockUpdates {
         }
         return null;
     }
-    static async Task Check(){
-        if(Interlocked.Exchange(ref busy,1)!=0)return;
+    static bool ConfirmUpdate(Window owner,Version current,Version next){
+        var dialog=new Window{Owner=owner,Title="发现新版本",SizeToContent=SizeToContent.Height,Width=340,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize,
+            ShowInTaskbar=false,FontFamily=owner.FontFamily,Background=owner.Background,Foreground=owner.Foreground};
+        foreach(var styles in owner.Resources.MergedDictionaries)dialog.Resources.MergedDictionaries.Add(styles);
+        var panel=new StackPanel{Margin=new Thickness(18)};
+        dialog.Content=panel;
+        panel.Children.Add(new TextBlock{Text="更新至 v"+next.ToString(3)+"？",FontSize=18,FontWeight=FontWeights.SemiBold});
+        panel.Children.Add(new TextBlock{Text="当前版本 v"+current.ToString(3)+"。更新后 Dock 将重新启动。",
+            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,16)});
+        var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};
+        var later=new Button{Content="暂不更新",IsCancel=true,MinWidth=76};
+        later.Click+=(s,e)=>dialog.DialogResult=false;
+        var install=new Button{Content="更新并重启 Dock",Margin=new Thickness(8,0,0,0)};
+        install.Click+=(s,e)=>dialog.DialogResult=true;
+        actions.Children.Add(later);actions.Children.Add(install);panel.Children.Add(actions);
+        dialog.Loaded+=(s,e)=>later.Focus();
+        return dialog.ShowDialog()==true;
+    }
+    static async Task Check(Window owner){
+        bool background=owner==null;
+        string folder=Source();
+        if(background){if(!checks.Wait(0))return;}else await checks.WaitAsync();
         try{
-            string folder=Source();
-            if(String.IsNullOrWhiteSpace(folder)){Report("请先选择可信更新目录");return;}
+            Func<bool> active=()=>Source()==folder&&(background?Option("Check",true):owner.IsVisible);
+            if(!active())return;
             RunLog.Event("update.check");Report("正在检查更新…");
-            var lines=await Task.Run(()=>File.ReadAllLines(Path.Combine(folder,Index)));
-            Version version;
-            if(lines.Length!=2||!Version.TryParse(lines[0],out version)||version.Revision<0||
-                !System.Text.RegularExpressions.Regex.IsMatch(lines[1],@"\A[0-9A-Fa-f]{64}\z"))throw new InvalidDataException("无效的更新清单");
-            string hash=lines[1].ToUpperInvariant();
+            GitHubUpdates.Release remote=null;
+            Version version=null;
+            string hash=null;
+            if(folder.Length==0){
+                remote=await Task.Run(()=>GitHubUpdates.Latest());version=remote.Version;
+            }else hash=await Task.Run(()=>ReadIndex(folder,out version));
+            if(!active())return;
             var current=new Version(FileVersionInfo.GetVersionInfo(Assembly.GetExecutingAssembly().Location).FileVersion.Trim());
-            if(version<=current){Report("当前已是最新版本 "+current);return;}
-            if(Source()!=folder)return;
-            if(!Option("Download",true)){Report("发现新版本 "+version+"，可从更新目录安装");return;}
-            Report("正在后台下载 "+version);
+            if(version<=current){release=null;Report("当前已是最新版本 "+current.ToString(3));return;}
+            release=remote;
+            if(remote!=null&&remote.Windows==null){Report("发现新版，发布者尚未上传 Windows 更新包");return;}
+            Report("可更新至 v"+version.ToString(3));
+            if(background){
+                if(!Option("Download",true))return;
+            }else if(!ConfirmUpdate(owner,current,version)||!active())return;
+            Report("正在准备更新包 v"+version.ToString(3));
             string cache=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LumaDock","Updates");
-            string file=await Task.Run(()=>Download(folder,version,hash,cache));
+            string file=await Task.Run(()=>remote==null?Download(folder,version,hash,cache):GitHubUpdates.Prepare(remote,cache,out hash));
             RunLog.Event("update.package-verified","version="+version);
-            if(Source()!=folder)return;
-            Report("更新包已校验并保存到 "+file);
-            if(!Option("Install",false))return;
+            if(!active())return;
+            if(background){Report("新版 v"+version.ToString(3)+" 已准备好，点「立即检查」可选择更新。");return;}
             string dir=AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'),scope=InstallScope(dir);
             if(scope==null)scope="/CURRENTUSER /PORTABLEUPDATE=1 /PORTABLEARCH="+(IntPtr.Size==8?"64":"32");
             // Keep the verified bytes locked against replacement until Setup opens them.
             using(var locked=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read)){
                 if(await Task.Run(()=>Digest(locked))!=hash)throw new InvalidDataException("本地安装包校验失败");
-                if(Source()!=folder||!Option("Install",false))return;
+                if(!active())return;
                 using(Process.Start(new ProcessStartInfo(file,scope+" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /KEEPSETTINGS=1 /DIR=\""+dir+"\""){UseShellExecute=true})){}
             }
             RunLog.Event("update.installer.started");Report("安装程序已启动");
-        }catch(Exception ex){RunLog.Error("update.failed",ex);Report("更新未完成："+ex.Message);}finally{Interlocked.Exchange(ref busy,0);}
+        }catch(Exception ex){RunLog.Error("update.failed",ex);Report("更新未完成："+ex.Message);
+        }finally{checks.Release();}
     }
 }
