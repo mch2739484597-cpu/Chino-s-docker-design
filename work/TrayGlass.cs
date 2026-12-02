@@ -166,7 +166,7 @@ internal sealed class TrayGlass : IDisposable {
         }
         window.Width=rect.Width/dpi;window.Height=rect.Height/dpi;window.Left=rect.X/dpi;window.Top=rect.Y/dpi;
         if(frame!=null)return;
-        frame=Frost.Frame(window,owner,tint,new Thickness(0));cells.Children.Add(hover);
+        frame=Frost.Frame(window,owner,tint,new Thickness(0),appearance:PanelAppearance.Read(GlassPanel.Tray));cells.Children.Add(hover);
         frame.Child=grid=new Grid{Children={cells,art}};window.Content=new Grid{Children={frame}};
         var h=new WindowInteropHelper(window).EnsureHandle();
         SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x08000080);

@@ -269,10 +269,11 @@ internal sealed class ShellBars : Window {
             },win.Close);
         }else{
             win.Left=Left+ActualWidth-win.Width-8;win.Top=Top+Height+5;
-            var surface=Frost.Frame(win,this,PanelGlass.DockTint,new Thickness(18),quick);
+            var appearance=quick?PanelAppearance.Read(GlassPanel.ControlCenter):null;
+            var surface=Frost.Frame(win,this,PanelGlass.DockTint,new Thickness(18),quick,appearance:appearance);
             frame=surface;
             if(quick){
-                var wash=new Border{CornerRadius=new CornerRadius(21),Margin=new Thickness(2),Padding=new Thickness(16),Child=new QuickControls(win)};
+                var wash=new Border{CornerRadius=new CornerRadius(21),Margin=new Thickness(2),Padding=new Thickness(16),Child=new QuickControls(win,appearance)};
                 wash.SetResourceReference(Border.BackgroundProperty,"QuickPanelTint");
                 surface.Padding=new Thickness(0);surface.Child=wash;
             }
@@ -401,13 +402,13 @@ internal sealed class ShellBars : Window {
         ClosePrinterTile();printerName=name;
         printerTile=new Window{Owner=this,Title="打印任务",WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
             AllowsTransparency=true,ShowInTaskbar=false,ShowActivated=false,Topmost=true,Background=Brushes.Transparent};
-        var surface=Frost.Frame(printerTile,this,PanelGlass.DockTint,new Thickness(2));
-        var button=QuickControls.ActionButton("\uE749",()=>{RequestTray(false);OpenTrayApp(name);});
-        button.FontFamily=new FontFamily("Segoe MDL2 Assets");button.ToolTip=name;
-        AutomationProperties.SetName(button,name);surface.Child=button;printerTile.Content=surface;
         var scale=PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice;
         var pos=scale.Transform(new Point(r.Left,r.Bottom));printerTile.Left=pos.X;printerTile.Top=pos.Y;
         printerTile.Width=42;printerTile.Height=40;
+        var surface=Frost.Frame(printerTile,this,PanelGlass.DockTint,new Thickness(2),appearance:PanelAppearance.Read(GlassPanel.Tray));
+        var button=QuickControls.ActionButton("\uE749",()=>{RequestTray(false);OpenTrayApp(name);});
+        button.FontFamily=new FontFamily("Segoe MDL2 Assets");button.ToolTip=name;
+        AutomationProperties.SetName(button,name);surface.Child=button;printerTile.Content=surface;
         var handle=new WindowInteropHelper(printerTile).EnsureHandle();HwndSource.FromHwnd(handle).AddHook(NoActivateOnClick);printerTile.Show();
     }
     void SetTrayIntent(bool show){

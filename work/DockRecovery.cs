@@ -11,21 +11,35 @@ public static class DockRecovery {
     internal const string Helper="ChinoDesktopRecovery.exe";
     static Process monitor;
 
-    // Use the desktop's Shell automation object so Explorer starts the cleanup process.
-    // Ending the Dock's process tree must leave the cleanup process alive.
-    internal static void LaunchFromExplorer(string exe,string arguments){
-        object shell=null,windows=null,desktop=null,view=null,broker=null;
+    static void Release(object value){
+        if(value!=null&&Marshal.IsComObject(value))Marshal.ReleaseComObject(value);
+    }
+    static object DesktopBroker(){
+        object shell=null,windows=null,desktop=null,view=null;
         try{
             shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
             windows=((dynamic)shell).Windows();
             object location=0,empty=null;int hwnd;
             desktop=((dynamic)windows).FindWindowSW(ref location,ref empty,8,out hwnd,1);
-            view=((dynamic)desktop).Document;broker=((dynamic)view).Application;
-            ((dynamic)broker).ShellExecute(exe,arguments,Path.GetDirectoryName(exe),"open",0);
-        }finally{
-            foreach(var value in new[]{broker,view,desktop,windows,shell})
-                if(value!=null&&Marshal.IsComObject(value))Marshal.ReleaseComObject(value);
-        }
+            if(desktop==null)return null;
+            view=((dynamic)desktop).Document;
+            return view==null?null:((dynamic)view).Application;
+        }finally{Release(view);Release(desktop);Release(windows);Release(shell);}
+    }
+    internal static bool ExplorerReady(){
+        object broker=null;
+        try{broker=DesktopBroker();return broker!=null;}
+        catch(COMException){return false;}
+        catch(UnauthorizedAccessException){return false;}
+        catch(Microsoft.CSharp.RuntimeBinder.RuntimeBinderException){return false;}
+        finally{Release(broker);}
+    }
+    // Explorer must own the cleanup process so it survives the end of the Dock's process tree.
+    internal static void LaunchFromExplorer(string exe,string arguments){
+        object broker=DesktopBroker();
+        if(broker==null)throw new InvalidOperationException("Explorer 桌面尚未就绪。");
+        try{((dynamic)broker).ShellExecute(exe,arguments,Path.GetDirectoryName(exe),"open",0);}
+        finally{Release(broker);}
     }
     internal static bool Start(int pid,Action lost){
         string token=Guid.NewGuid().ToString("N");
@@ -42,6 +56,7 @@ public static class DockRecovery {
                 monitor=child;monitor.Exited+=(s,e)=>lost();monitor.EnableRaisingEvents=true;
                 return !monitor.HasExited;
             }catch(COMException){return false;}catch(ArgumentException){return false;}
+            catch(Microsoft.CSharp.RuntimeBinder.RuntimeBinderException){return false;}
             catch(InvalidOperationException){return false;}catch(Win32Exception){return false;}
         }
     }

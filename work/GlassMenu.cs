@@ -5,9 +5,9 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Markup;
 
 internal static class GlassMenu {
-    static void Paint(ContextMenu menu,Border body){
+    static void Paint(ContextMenu menu,Border body,GlassPanel? panel){
         if(body==null||!body.IsVisible||body.ActualWidth<1||body.ActualHeight<1)return;
-        body.Background=PanelGlass.MenuSurface(body);
+        body.Background=PanelGlass.MenuSurface(body,panel.HasValue?PanelAppearance.Read(panel.Value):null);
         menu.Resources["PanelInk"]=body.Resources["PanelInk"];
         menu.Resources["PanelHover"]=body.Resources["PanelHover"];
         body.Opacity=1;
@@ -40,18 +40,19 @@ internal static class GlassMenu {
   </Setter.Value></Setter></Style>
   <ControlTemplate x:Key='Menu' TargetType='{x:Type ContextMenu}'><Border Name='Body' CornerRadius='13' Opacity='0' Padding='6'><ScrollViewer VerticalScrollBarVisibility='Auto' HorizontalScrollBarVisibility='Disabled'><StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle'/></ScrollViewer></Border></ControlTemplate>
 </ResourceDictionary>");
-    internal static ContextMenu Create(){
+    internal static ContextMenu Create(){return ForPanel(null);}
+    internal static ContextMenu ForPanel(GlassPanel? panel){
         var menu=new ContextMenu();menu.Resources.MergedDictionaries.Add(Skin);
         menu.SetResourceReference(Control.ForegroundProperty,"PanelInk");
         menu.Template=(ControlTemplate)Skin["Menu"];menu.MaxHeight=Math.Max(110,SystemParameters.WorkArea.Height-66);
         menu.Opened+=(s,e)=>menu.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded,new Action(()=>{
-            if(menu.IsOpen){menu.UpdateLayout();Paint(menu,menu.Template.FindName("Body",menu) as Border);}
+            if(menu.IsOpen){menu.UpdateLayout();Paint(menu,menu.Template.FindName("Body",menu) as Border,panel);}
         }));
         menu.AddHandler(MenuItem.SubmenuOpenedEvent,new RoutedEventHandler((s,e)=>{
             var item=e.OriginalSource as MenuItem;
             if(item!=null)item.Dispatcher.BeginInvoke(new Action(()=>{
                 var popup=item.Template.FindName("PART_Popup",item) as Popup;
-                if(popup!=null&&popup.IsOpen){var body=popup.Child as Border;if(body!=null){body.MaxHeight=menu.MaxHeight;body.UpdateLayout();Paint(menu,body);}}
+                if(popup!=null&&popup.IsOpen){var body=popup.Child as Border;if(body!=null){body.MaxHeight=menu.MaxHeight;body.UpdateLayout();Paint(menu,body,panel);}}
             }));
         }));
         return menu;

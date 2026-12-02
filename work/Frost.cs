@@ -7,8 +7,8 @@ using System.Windows.Media.Animation;
 using Drawing=System.Drawing;
 
 internal static class Frost {
-    internal static Border Frame(Window window,Window owner,Color tint,Thickness padding,bool frosted=true,double radius=23,bool dockMaterial=false){
-        return new Border{Padding=padding,Background=PanelGlass.Surface(window,owner,tint,frosted,false,radius,dockMaterial)};
+    internal static Border Frame(Window window,Window owner,Color tint,Thickness padding,bool frosted=true,double radius=23,bool dockMaterial=false,PanelAppearance appearance=null){
+        return new Border{Padding=padding,Background=PanelGlass.Surface(window,owner,tint,frosted,false,radius,dockMaterial,appearance)};
     }
     internal static void Reveal(Window window,FrameworkElement frame,bool down){
         if(!DockSettings.AnimationsEnabled)return;

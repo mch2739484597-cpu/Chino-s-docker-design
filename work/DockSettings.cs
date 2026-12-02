@@ -27,7 +27,7 @@ internal sealed class DockSettings : Window {
         sections.Children.Add(new Border{Background=Brushes.White,BorderBrush=Ink(219,224,236),BorderThickness=new Thickness(1),
             CornerRadius=new CornerRadius(9),Padding=new Thickness(6),Child=rows});
     }
-    internal DockSettings(DockFeature value,Action<DockFeature> apply,bool startup,Action<bool> setStartup,Action quit){
+    internal DockSettings(DockFeature value,Action<DockFeature> apply,DockStartup startup,Action quit){
         Title="Chino Docker design 设置";WindowStartupLocation=WindowStartupLocation.CenterScreen;
         Rect area=SystemParameters.WorkArea;
         Width=Math.Min(460,area.Width);Height=Math.Min(548,Math.Max(220,area.Height-160));
@@ -68,14 +68,16 @@ internal sealed class DockSettings : Window {
             var next=on?value&~DockFeature.HideNotificationDetails:value|DockFeature.HideNotificationDetails;
             apply(next);value=next;
         });
+        Section("面板外观");
+        AddPanelAppearance();
         Section("启动与维护");
+        AddStartup(startup);
         var repair=new Button{Content="修复旧版桌面图标",HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,9,0,2),Padding=new Thickness(8,3,8,3)};
         repair.Click+=(sender,eventArgs)=>{
             try{NativeShortcuts.StartRepair(true);}catch(Exception error){MessageBox.Show(this,error.Message,"无法启动修复");}
         };
         rows.Children.Add(repair);
         rows.Children.Add(new TextBlock{Text="旧版留下黑块时，点击此按钮还原 Windows 的快捷方式图标设置。",FontSize=12,TextWrapping=TextWrapping.Wrap,Opacity=.76});
-        Row("开机自启动","登录此 Windows 账户时启动 Chino Docker design。",startup,setStartup);
         Section("自动更新");
         DockUpdates.AddSettings(rows,this);
         Section("日志与关于");
@@ -101,6 +103,76 @@ internal sealed class DockSettings : Window {
         var done=new Button{Content="完成",Background=Ink(69,90,187),Foreground=Brushes.White,IsDefault=true,MinWidth=80,Padding=new Thickness(10,5,10,5),HorizontalAlignment=HorizontalAlignment.Right};
         done.Click+=(s,e)=>Close();actions.Children.Add(done);
         KeyDown+=(s,e)=>{if(e.Key==Key.Escape)Close();};
+    }
+    static ComboBox Choices(string name,string[] values){
+        var box=new ComboBox{ItemsSource=values,MinWidth=115,MinHeight=28,VerticalContentAlignment=VerticalAlignment.Center};
+        System.Windows.Automation.AutomationProperties.SetName(box,name);
+        return box;
+    }
+    static TextBlock Hint(string text){
+        return new TextBlock{Text=text,FontSize=12,Foreground=Ink(80,93,115),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,3)};
+    }
+    static Slider AppearanceSlider(Panel parent,string title){
+        var line=new DockPanel{Margin=new Thickness(0,9,0,0)};
+        var percent=new TextBlock{VerticalAlignment=VerticalAlignment.Center,MinWidth=42,TextAlignment=TextAlignment.Right};
+        DockPanel.SetDock(percent,System.Windows.Controls.Dock.Right);line.Children.Add(percent);
+        line.Children.Add(new TextBlock{Text=title,FontWeight=FontWeights.SemiBold});parent.Children.Add(line);
+        var slider=new Slider{Minimum=0,Maximum=100,TickFrequency=5,SmallChange=5,LargeChange=10,
+            IsSnapToTickEnabled=true,IsMoveToPointEnabled=true,Margin=new Thickness(0,2,0,0)};
+        System.Windows.Automation.AutomationProperties.SetName(slider,title);
+        percent.Text="0%";slider.ValueChanged+=(s,e)=>percent.Text=((int)Math.Round(e.NewValue))+"%";
+        parent.Children.Add(slider);return slider;
+    }
+    void AddPanelAppearance(){
+        var body=new StackPanel{Margin=new Thickness(10,6,10,5)};rows.Children.Add(body);
+        var panels=new[]{GlassPanel.StartMenu,GlassPanel.Applications,GlassPanel.Tray,GlassPanel.ControlCenter};
+        var choose=Choices("选择面板",new[]{"开始菜单","应用菜单","小托盘","控制中心"});
+        var heading=new DockPanel();body.Children.Add(heading);
+        var reset=new Button{Content="恢复此面板默认值",Margin=new Thickness(10,0,0,0)};
+        DockPanel.SetDock(reset,System.Windows.Controls.Dock.Right);heading.Children.Add(reset);heading.Children.Add(choose);
+        var transparency=AppearanceSlider(body,"透明度");
+        var frost=AppearanceSlider(body,"磨砂强度");
+        body.Children.Add(Hint("透明度 100% 对齐 Dock 栏，磨砂 0% 保留清晰背景。重新打开所选面板即可查看效果。"));
+        var saving=false;
+        Action load=()=>{
+            saving=true;
+            try{
+                var current=PanelAppearance.Read(panels[choose.SelectedIndex]);
+                transparency.Value=current.Transparency;frost.Value=current.Frost;
+            }finally{saving=false;}
+        };
+        Action<PanelAppearance> save=look=>{
+            try{look.Save(panels[choose.SelectedIndex]);}
+            catch(Exception error){load();MessageBox.Show(this,error.Message,"无法保存面板外观");}
+        };
+        RoutedPropertyChangedEventHandler<double> change=(s,e)=>{
+            if(!saving)save(new PanelAppearance((int)Math.Round(transparency.Value),(int)Math.Round(frost.Value)));
+        };
+        transparency.ValueChanged+=change;frost.ValueChanged+=change;
+        choose.SelectionChanged+=(s,e)=>{if(choose.SelectedIndex>=0)load();};
+        choose.SelectedIndex=0;
+        reset.Click+=(s,e)=>{save(new PanelAppearance(PanelAppearance.DefaultTransparency,PanelAppearance.DefaultFrost));load();};
+    }
+    void AddStartup(DockStartup startup){
+        var body=new StackPanel{Margin=new Thickness(10,6,10,5)};rows.Children.Add(body);
+        var line=new DockPanel();body.Children.Add(line);
+        var mode=Choices("开机自启动",new[]{"关闭","普通启动","优先启动"});
+        DockPanel.SetDock(mode,System.Windows.Controls.Dock.Right);line.Children.Add(mode);
+        line.Children.Add(new TextBlock{Text="开机自启动",FontWeight=FontWeights.SemiBold,FontSize=14,VerticalAlignment=VerticalAlignment.Center});
+        body.Children.Add(Hint("普通启动使用 Windows 启动项。优先启动在登录时触发，桌面就绪后显示 Dock。"));
+        bool syncing=false;
+        Action refresh=()=>{
+            syncing=true;
+            try{mode.SelectedIndex=(int)startup.Read();}
+            finally{syncing=false;}
+        };
+        refresh();
+        mode.SelectionChanged+=(s,e)=>{
+            if(syncing||mode.SelectedIndex<0)return;
+            try{startup.Set((StartupMode)mode.SelectedIndex);}
+            catch(Exception error){refresh();MessageBox.Show(this,"Windows 未能切换启动方式。"+Environment.NewLine+error.Message,"开机自启动");}
+        };
+        Activated+=(s,e)=>refresh();
     }
     void AddWindowAccentSetting(){
         var toggle=Row("标题栏和窗口边框使用强调色","同步当前 Windows 账户的「个性化 → 颜色」设置。关闭后，窗口使用应用和系统的默认配色。",false,enabled=>{

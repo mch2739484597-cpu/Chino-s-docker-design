@@ -70,8 +70,10 @@ internal sealed class QuickControls : DockPanel {
         template.Triggers.Add(activeHover);b.Template=template;
         AutomationProperties.SetName(b,text);b.Click+=(s,e)=>click();return b;
     }
-    public QuickControls(Window window){
-        this.window=window;Children.Add(pages);
+    readonly PanelAppearance appearance;
+    public QuickControls(Window window):this(window,PanelAppearance.Read(GlassPanel.ControlCenter)){}
+    internal QuickControls(Window window,PanelAppearance appearance){
+        this.window=window;this.appearance=appearance;Children.Add(pages);
         ApplyPalette(PanelGlass.DockTint);
         PanelGlass.DockTintChanged+=ApplyPalette;
         pages.SizeChanged+=(s,e)=>ArrangeSlide((double)GetValue(SlideFractionProperty));
@@ -93,7 +95,8 @@ internal sealed class QuickControls : DockPanel {
         window.Resources["QuickActiveFill"]=new SolidColorBrush(fill);
         window.Resources["QuickActiveInk"]=darkPanel?new SolidColorBrush(Color.FromRgb(16,20,27)):Brushes.White;
         window.Resources["QuickActiveHover"]=new SolidColorBrush(WallpaperTint.Mix(fill,darkPanel?Colors.White:Colors.Black,.14,255));
-        window.Resources["QuickPanelTint"]=new SolidColorBrush(WallpaperTint.Mix(tint,darkPanel?Colors.Black:Colors.White,.44,97));
+        byte washAlpha=(byte)Math.Round(97*(1-appearance.ClearBlend));
+        window.Resources["QuickPanelTint"]=new SolidColorBrush(WallpaperTint.Mix(tint,darkPanel?Colors.Black:Colors.White,.44,washAlpha));
     }
     int Begin(string name){
         audioPoll.Stop();syncAudio=null;

@@ -142,7 +142,7 @@ internal sealed class AppShelf : Grid {
         }
     }
     ContextMenu AppMenu(CatalogApp app){
-        var menu=GlassMenu.Create();
+        var menu=GlassMenu.ForPanel(indexed?GlassPanel.StartMenu:GlassPanel.Applications);
         menu.Items.Add(Dock.AppCommand("固定到 Dock","\uE718",()=>pin(app)));
         var admin=CatalogItem(app,"以管理员身份运行","\uEA18");
         var location=CatalogItem(app,"打开文件位置","\uE838");

@@ -3,8 +3,8 @@ AppId=LumaDock
 Uninstallable=not PortableUpdate
 AppName=Chino Docker design
 SetupIconFile=Chino Docker design.ico
-AppVersion=2.2.4
-VersionInfoVersion=2.2.4.0
+AppVersion=2.2.5
+VersionInfoVersion=2.2.5.0
 DefaultDirName={autopf}\Chino Docker design
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -78,6 +78,7 @@ Filename: "{app}\Chino Docker design.exe"; Parameters: "--install-options {code:
 Filename: "{app}\Chino Docker design.exe"; Parameters: "--from-setup"; Flags: nowait runasoriginaluser
 
 [UninstallRun]
+Filename: "{app}\Chino Docker design.exe"; Parameters: "--remove-startup"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "ChinoDockStartupCleanup"
 Filename: "{app}\ChinoShortcutStyle.exe"; Parameters: "restore"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode and NeedsMachineRepair
 Filename: "{app}\ChinoShortcutStyle.exe"; Parameters: "migrate"; Flags: waituntilterminated
 Filename: "{app}\ChinoShortcutStyle.exe"; Parameters: "refresh"; Flags: waituntilterminated
@@ -166,7 +167,7 @@ begin
   MakeDemo(3, TourPages[2].ID, '顶部栏与控制中心', '从顶部栏打开网络、蓝牙、音频、亮度、电源和日历，点击箭头展开系统托盘。支持音量提示和聊天提醒。');
   MakeDemo(4, TourPages[3].ID, '灵动岛', '点击灵动岛可以展开封面和播放控件。支持的播放器能在此暂停、切歌和调整进度。');
   MakeDemo(5, TourPages[4].ID, '桌面图标与留白', '为 Dock 留出桌面空间并居中显示长标签。双击桌面空白处可隐藏或显示图标，菜单中可恢复原排列。');
-  MakeDemo(6, TourPages[5].ID, '独立开关与登录启动', '从 Dock 中的“…”打开“设置”。分别选择 Dock、窗口动画、灵动岛、顶部栏及开机自启动。关闭 Dock 后仍可从开始菜单打开设置。');
+  MakeDemo(6, TourPages[5].ID, '独立开关与登录启动', '从 Dock 中的“…”打开“设置”，可分别调整四个面板的玻璃外观，并在“启动与维护”选择普通或优先启动。关闭 Dock 后仍可从开始菜单打开设置。');
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -179,7 +180,8 @@ begin
     LoadedTasks := True;
     if (FileExists(ExpandConstant('{app}\Chino Docker design.exe')) or FileExists(ExpandConstant('{app}\LumaDock.exe'))) and
        (ExpandConstant('{param:TASKS|}') = '') and (ExpandConstant('{param:MERGETASKS|}') = '') then begin
-      if RegValueExists(HKCU, RunKey, 'LumaDock') then Tasks := 'startup' else Tasks := '!startup';
+      if RegValueExists(HKCU, RunKey, 'LumaDock') or RegValueExists(HKCU, 'Software\LumaDock\Startup', 'PriorityPath')
+        then Tasks := 'startup' else Tasks := '!startup';
       if WizardIsTaskSelected('glass') then Tasks := Tasks + ',glass' else Tasks := Tasks + ',!glass';
       WizardSelectTasks(Tasks);
     end;
@@ -241,7 +243,9 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var Prior, Current: Cardinal; Value: String;
 begin
   if Step <> usUninstall then Exit;
-  if RegQueryStringValue(HKCU, RunKey, 'LumaDock', Value) and (Value = '"' + ExpandConstant('{app}\Chino Docker design.exe') + '"') then
+  if RegQueryStringValue(HKCU, RunKey, 'LumaDock', Value) and
+     ((Value = '"' + ExpandConstant('{app}\Chino Docker design.exe') + '"') or
+      (Value = '"' + ExpandConstant('{app}\Chino Docker design.exe') + '" --startup')) then
     RegDeleteValue(HKCU, RunKey, 'LumaDock');
   if RegQueryDWordValue(HKCU, StateKey, 'PriorTransparency', Prior) and
      RegQueryDWordValue(HKCU, ThemeKey, 'EnableTransparency', Current) and (Current = 1) then begin

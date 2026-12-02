@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.2.4.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.2.5.0")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -406,13 +406,8 @@ internal sealed partial class Dock : Window {
         ShowInTaskbar=false; ShowActivated=false; Topmost=true; ResizeMode=ResizeMode.NoResize;
         WindowStartupLocation=WindowStartupLocation.Manual; Height=130;
         var grid=new Grid();
-        var glass=new LinearGradientBrush{StartPoint=new Point(0,0),EndPoint=new Point(.12,1)};
-        glass.GradientStops.Add(new GradientStop(Brush("#23E9EFFD").Color,0));
-        glass.GradientStops.Add(new GradientStop(Brush("#158E99AF").Color,.2));
-        glass.GradientStops.Add(new GradientStop(Brush("#19606780").Color,.78));
-        glass.GradientStops.Add(new GradientStop(Brush("#2CC6D2E4").Color,1));
-        shelf.Background=glass;shelf.CornerRadius=new CornerRadius(31); shelf.Height=64; shelf.VerticalAlignment=VerticalAlignment.Bottom;
-        shelf.BorderBrush=new LinearGradientBrush(Brush("#E9FFFFFF").Color,Brush("#9DADB5C8").Color,75); shelf.BorderThickness=new Thickness(1.2);
+        shelf.Background=LiquidGlass.BodyBrush();shelf.CornerRadius=new CornerRadius(31); shelf.Height=64; shelf.VerticalAlignment=VerticalAlignment.Bottom;
+        shelf.BorderBrush=LiquidGlass.RimBrush();shelf.BorderThickness=new Thickness(1.2);
         shelf.Child=lens;shelf.HorizontalAlignment=HorizontalAlignment.Center;
         shelf.RenderTransformOrigin=new Point(.5,1);shelf.RenderTransform=shelfScale;
         shelf.Margin=new Thickness(0,0,0,2); grid.Children.Add(shelf);
@@ -555,7 +550,7 @@ internal sealed partial class Dock : Window {
     void ShowSettings(){
         if(closing)return;
         if(settingsWindow==null){
-            settingsWindow=new DockSettings(features,f=>ApplyFeatures(f),StartupEnabled(),SetStartup,Close);
+            settingsWindow=new DockSettings(features,f=>ApplyFeatures(f),DockStartup.Current,Close);
             settingsWindow.Closed+=(s,e)=>settingsWindow=null;
         }
         settingsWindow.Show();settingsWindow.WindowState=WindowState.Normal;settingsWindow.Activate();
@@ -1003,9 +998,8 @@ internal sealed partial class Dock : Window {
             var color=await System.Threading.Tasks.Task.Run(()=>WallpaperTint.Sample());
             if(closing)return;
             if(color.HasValue && color!=lastTint){
-                lastTint=color;var c=color.Value;PanelGlass.DockTint=c;var stops=((LinearGradientBrush)shelf.Background).GradientStops;
-                stops[0].Color=WallpaperTint.Mix(c,Colors.White,.40,35);stops[1].Color=WallpaperTint.Mix(c,Colors.White,.20,21);
-                stops[2].Color=WallpaperTint.Mix(c,Colors.Black,.44,25);stops[3].Color=WallpaperTint.Mix(c,Colors.White,.40,44);
+                lastTint=color;var c=color.Value;PanelGlass.DockTint=c;
+                LiquidGlass.TintBody((LinearGradientBrush)shelf.Background,c);
                 if(island!=null)island.Tint(c);
             }
         }
@@ -1372,7 +1366,8 @@ internal sealed partial class Dock : Window {
         var window=new Window {Title=title,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,
             ShowInTaskbar=false,Topmost=true,ResizeMode=ResizeMode.NoResize,Width=Math.Min(710,area.Width-30),Height=Math.Min(510,area.Height-40)};
         launcher=window;window.Owner=this;window.Left=area.Left+(area.Width-window.Width)/2;window.Top=Math.Max(area.Top+5,Math.Min(area.Bottom,Top+Height-70)-window.Height-8);
-        var frame=Frost.Frame(window,this,PanelGlass.DockTint,new Thickness(25),dockMaterial:true);
+        var frame=Frost.Frame(window,this,PanelGlass.DockTint,new Thickness(25),dockMaterial:true,
+            appearance:PanelAppearance.Read(start?GlassPanel.StartMenu:GlassPanel.Applications));
         var layout=new DockPanel();frame.Child=layout;window.Content=frame;
         var head=new DockPanel{Margin=new Thickness(0,0,0,14)};
         var close=QuickControls.ActionButton("关闭",()=>Frost.Retract(window));
@@ -1565,23 +1560,28 @@ internal sealed partial class Dock : Window {
             var arrange=Command("桌面图标为 Dock 留白",()=>{try{desktopLayout.Toggle();}catch(System.IO.IOException ex){MessageBox.Show(ex.Message,"桌面图标");}});
             arrange.IsCheckable=true;m.Opened+=(s,e)=>arrange.IsChecked=desktopLayout.Enabled;m.Items.Add(arrange);
         }
-        var startup=Command("登录后启动 Dock",()=>SetStartup(!StartupEnabled()));startup.IsCheckable=true; m.Opened+=(s,e)=>startup.IsChecked=StartupEnabled();m.Items.Add(startup);
+        var startup=Command("登录后启动 Dock",()=>{
+            var choice=DockStartup.Current;
+            try{choice.Set(choice.Read()==StartupMode.Off?StartupMode.Normal:StartupMode.Off);}
+            catch(Exception error){MessageBox.Show("Windows 未能切换启动方式。\n"+error.Message,"开机自启动");}
+        });
+        startup.IsCheckable=true;m.Opened+=(s,e)=>startup.IsChecked=DockStartup.Current.Read()!=StartupMode.Off;m.Items.Add(startup);
         m.Items.Add(new Separator());m.Items.Add(Command("退出 Dock",Close));return m;
     }
-    const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)]static extern IntPtr WindowSettingChanged(IntPtr w,uint msg,IntPtr wp,string setting,uint flags,uint timeout,out IntPtr result);
     internal static void NotifySettingChanged(string setting){
         IntPtr ignored;
         WindowSettingChanged(new IntPtr(0xffff),0x1A,IntPtr.Zero,setting,2,100,out ignored);
     }
-    static bool StartupEnabled() {
-        try {using(var k=Registry.CurrentUser.OpenSubKey(RunKey))return k!=null && k.GetValue("LumaDock")!=null;}catch(UnauthorizedAccessException){return false;}catch(System.Security.SecurityException){return false;}
+    static bool DesktopReady(){
+        return DesktopShell()!=IntPtr.Zero&&FindWindow("Shell_TrayWnd",null)!=IntPtr.Zero&&DockRecovery.ExplorerReady();
     }
-    static void SetStartup(bool enabled){
-        using(var k=Registry.CurrentUser.CreateSubKey(RunKey)){
-            if(enabled)k.SetValue("LumaDock","\""+System.Reflection.Assembly.GetExecutingAssembly().Location+"\"");
-            else k.DeleteValue("LumaDock",false);
-        }
+    internal static int RunAtLogon(Application app,Window main,Func<bool> ready){
+        if(ready())return app.Run(main);
+        var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(350)};
+        timer.Tick+=(s,e)=>{if(ready()){timer.Stop();main.Show();}};
+        timer.Start();
+        try{return app.Run();}finally{timer.Stop();}
     }
     [STAThread] static int Main(string[] args) {
         if(args.Length==1&&args[0]=="--open-existing-qq")return ChatActivation.OpenQq();
@@ -1589,8 +1589,14 @@ internal sealed partial class Dock : Window {
             try{return ChatActivation.TrayAction("微信")?0:1;}catch(Exception){return 1;}
         }
         if(args.Length==1&&(args[0]=="--tray-open"||args[0]=="--tray-close"))return ShellBars.SetNativeTray(args[0]=="--tray-open")?0:1;
+        if(args.Length==1&&args[0]=="--remove-startup"){
+            try{DockStartup.Current.RemoveThisCopy();return 0;}
+            catch(Exception error){RunLog.Error("startup.remove",error);return 1;}
+        }
         if(args.Length>=2&&args[0]=="--install-options"){
-            SetStartup(args[1]=="startup");
+            var startup=DockStartup.Current;
+            try{startup.Set(args[1]!="startup"?StartupMode.Off:startup.Read()==StartupMode.Priority?StartupMode.Priority:StartupMode.Normal);}
+            catch(Exception error){MessageBox.Show("Windows 未能保存启动方式。可在 Dock 设置中重试。\n"+error.Message,"开机自启动");}
             if(args.Contains("glass")){
                 using(var theme=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
                 using(var state=Registry.CurrentUser.CreateSubKey(@"Software\LumaDock\Installer")){
@@ -1617,8 +1623,12 @@ internal sealed partial class Dock : Window {
         }
         if(args.Contains("--verify-icons"))return VerifyIcons();
         bool preview=args.Contains("--verify");
+        bool priority=args.Length==1&&args[0]==DockStartup.PriorityArgument;
+        bool logon=priority||(args.Length==1&&args[0]==DockStartup.NormalArgument);
+        if(logon&&!DockStartup.Current.SelectedAtLogon(priority))return 0;
         bool first;using(var mutex=new System.Threading.Mutex(true,preview?"Local\\LumaDock.Check":"Local\\LumaDock.73B119",out first)){
             if(!first){
+                if(logon)return 0;
                 try{using(var signal=System.Threading.EventWaitHandle.OpenExisting("Local\\LumaDock.Settings"))signal.Set();}
                 catch(System.Threading.WaitHandleCannotBeOpenedException){}
                 return 0;
@@ -1637,17 +1647,20 @@ internal sealed partial class Dock : Window {
                 dock.launcher.Close();app.Shutdown(ok?0:2);
             };timer.Start();}
             if(preview)return app.Run(dock);
-            if(!args.Contains("--from-setup"))
-                dock.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+            if(!args.Contains("--from-setup")){
+                Action checkShortcuts=()=>{
                     try{if(NativeShortcuts.NeedsRepair())NativeShortcuts.StartRepair(false);}
                     catch(Exception error){MessageBox.Show("请在设置中点击“修复旧版桌面图标”。"+error.Message,"桌面图标修复");}
-                }));
+                };
+                dock.Loaded+=(s,e)=>dock.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,checkShortcuts);
+            }
             if(args.Contains("--settings"))dock.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(dock.ShowSettings));
             using(var settingsSignal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,"Local\\LumaDock.Settings"))
             using(var signal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,"Local\\LumaDock.Stop")){
                 var watch=System.Threading.ThreadPool.RegisterWaitForSingleObject(signal,(o,t)=>dock.Dispatcher.BeginInvoke(new Action(dock.Close)),null,-1,true);
                 var show=System.Threading.ThreadPool.RegisterWaitForSingleObject(settingsSignal,(o,t)=>dock.Dispatcher.BeginInvoke(new Action(dock.ShowSettings)),null,-1,false);
-                try{return app.Run(dock);}finally{show.Unregister(null);watch.Unregister(null);RunLog.Event("session.ended");RunLog.Flush();}
+                try{return logon?RunAtLogon(app,dock,DesktopReady):app.Run(dock);}
+                finally{show.Unregister(null);watch.Unregister(null);RunLog.Event("session.ended");RunLog.Flush();}
             }
         }
     }
