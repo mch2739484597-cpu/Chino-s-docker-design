@@ -50,4 +50,11 @@
       </StackPanel>
     </StackPanel>
   </Grid>
+  <Button x:Name="Notice" Visibility="Collapsed" Width="352" Height="78" VerticalAlignment="Top" Cursor="Hand" AutomationProperties.Name="打开通知来源">
+    <Button.Template><ControlTemplate TargetType="Button"><Border Background="Transparent" Padding="20,8"><ContentPresenter/></Border></ControlTemplate></Button.Template>
+    <StackPanel VerticalAlignment="Center">
+      <TextBlock x:Name="NoticeHeading" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="NoticePreview" Foreground="#D3D4DF" FontSize="13" Margin="0,3,0,0" TextWrapping="Wrap" MaxHeight="36" TextTrimming="CharacterEllipsis"/>
+    </StackPanel>
+  </Button>
 </Grid>

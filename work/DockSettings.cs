@@ -6,7 +6,7 @@ using System.Windows.Media;
 using Microsoft.Win32;
 
 [Flags]
-internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, All=Dock|Motion|Island|Bar }
+internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, IslandNotifications=512, All=Dock|Motion|Island|Bar }
 
 internal sealed class DockSettings : Window {
     internal static bool FollowWindowsMotion;
@@ -64,7 +64,19 @@ internal sealed class DockSettings : Window {
             });
         }
         AddWindowAccentSetting();
-        Row("显示应用通知详情","解锁后在顶栏横幅显示发件人和消息预览。微信仅绘制界面时，在本机识别带未读标记的会话摘要。关闭后只显示应用提醒。",(value&DockFeature.HideNotificationDetails)==0,on=>{
+        Section("消息通知");
+        var position=Choices("通知显示位置",new[]{"右上角横幅","灵动岛"});
+        position.SelectedIndex=(value&DockFeature.IslandNotifications)!=0?1:0;
+        var noticeRow=new DockPanel{Margin=new Thickness(10,7,10,4)};
+        DockPanel.SetDock(position,System.Windows.Controls.Dock.Right);noticeRow.Children.Add(position);
+        noticeRow.Children.Add(new TextBlock{Text="通知显示位置",FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+        rows.Children.Add(noticeRow);
+        rows.Children.Add(Hint("选择灵动岛后，点击岛上的消息即可打开来源应用。关闭灵动岛时，通知会转到已启用的顶部栏。"));
+        position.SelectionChanged+=(s,e)=>{
+            var next=position.SelectedIndex==1?value|DockFeature.IslandNotifications:value&~DockFeature.IslandNotifications;
+            apply(next);value=next;
+        };
+        Row("显示应用通知详情","解锁后显示发件人和消息预览。关闭后只显示应用提醒。",(value&DockFeature.HideNotificationDetails)==0,on=>{
             var next=on?value&~DockFeature.HideNotificationDetails:value|DockFeature.HideNotificationDetails;
             apply(next);value=next;
         });

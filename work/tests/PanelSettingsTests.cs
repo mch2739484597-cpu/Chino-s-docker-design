@@ -53,11 +53,19 @@ internal static class PanelSettingsTests {
     }
     static Window Settings(Assembly a){
         var startup=a.GetType("DockStartup").GetField("Current",Members).GetValue(null);
+        var features=a.GetType("DockFeature");
+        var settings=a.GetType("DockSettings");
+        var save=Delegate.CreateDelegate(typeof(Action<>).MakeGenericType(features),settings.GetMethod("Save",Members));
         return (Window)Activator.CreateInstance(a.GetType("DockSettings"),Members,null,
-            new object[]{Enum.ToObject(a.GetType("DockFeature"),15),null,startup,null},null);
+            new object[]{settings.GetMethod("Read",Members).Invoke(null,null),save,startup,null},null);
     }
     static void Preferences(Assembly a){
         var win=Settings(a);
+        var location=Named<ComboBox>(win,"通知显示位置");
+        Check(location.SelectedIndex==0,"legacy notification default");
+        location.SelectedIndex=1;win.Close();win=Settings(a);
+        location=Named<ComboBox>(win,"通知显示位置");
+        Check(location.SelectedIndex==1,"island preference persisted");location.SelectedIndex=0;
         var panels=Named<ComboBox>(win,"选择面板");
         var alpha=Named<Slider>(win,"透明度");var frost=Named<Slider>(win,"磨砂强度");
         var fields=new[]{"StartMenu","Applications","Tray","ControlCenter"};
@@ -131,6 +139,47 @@ internal static class PanelSettingsTests {
             }
         }
     }
+    static void Notifications(Assembly a){
+        var application=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(application.Dispatcher));
+        var island=(Window)Activator.CreateInstance(a.GetType("Island"),true);
+        var anchor=new Window{Width=380,Height=30,ShowActivated=false,ShowInTaskbar=false};
+        anchor.Show();island.Show();
+        var type=a.GetType("MessageBanners");
+        var message=type.GetNestedType("Message",Members);
+        var service=Activator.CreateInstance(type,Members,null,new object[]{anchor,true,island},null);
+        Action<string,string> deliver=(title,body)=>{
+            var msg=Activator.CreateInstance(message,true);
+            message.GetField("App",Members).SetValue(msg,"测试应用");
+            message.GetField("Title",Members).SetValue(msg,title);
+            message.GetField("Body",Members).SetValue(msg,body);
+            type.GetMethod("Detail",Members).Invoke(service,new[]{msg});
+        };
+        var layout=(Grid)island.Content;
+        var notice=(Button)layout.FindName("Notice");
+        var compact=(Grid)layout.FindName("Compact");
+        var preview=(TextBlock)layout.FindName("NoticePreview");
+        try{
+            deliver("第一条","测试正文一");deliver("第二条","测试正文二");
+            Check(notice.IsVisible&&preview.Text=="测试正文一"&&!compact.IsVisible,"first island notice");
+            notice.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,notice));
+            Check(preview.Text=="测试正文二","click advances queue");
+            type.GetMethod("SetIsland",Members).Invoke(service,new object[]{null});
+            Check(compact.IsVisible&&((Window)type.GetField("visible",Members).GetValue(service)).IsVisible,"reroute to corner");
+            type.GetMethod("SetIsland",Members).Invoke(service,new object[]{island});
+            Check(notice.IsVisible&&preview.Text=="测试正文二"&&type.GetField("visible",Members).GetValue(service)==null,"reroute to island");
+            type.GetMethod("SetDetails",Members).Invoke(service,new object[]{false});
+            Check(!notice.IsVisible&&preview.Text=="","clear old preview");
+            deliver("保密标题","保密正文");
+            Check(preview.Text=="有新的提醒"&&((TextBlock)layout.FindName("NoticeHeading")).Text=="测试应用","private preview");
+            var frame=new DispatcherFrame();var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
+            var elapsed=System.Diagnostics.Stopwatch.StartNew();
+            timer.Tick+=(s,e)=>{if(!notice.IsVisible||elapsed.ElapsedMilliseconds>7000){timer.Stop();frame.Continue=false;}};
+            timer.Start();Dispatcher.PushFrame(frame);
+            Check(elapsed.ElapsedMilliseconds>=3200,"notice minimum reading time");
+            Check(!notice.IsVisible&&compact.IsVisible&&preview.Text=="","expiry restores compact island (notice="+notice.IsVisible+", compact="+compact.IsVisible+", current test item="+(preview.Text=="有新的提醒")+", ticket="+type.GetField("presentation",Members).GetValue(service)+")");
+        }finally{((IDisposable)service).Dispose();island.Close();anchor.Close();application.Shutdown();}
+    }
     static void LogonWait(Assembly a,string mode){
         var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
         var window=new Window{Width=1,Height=1,Left=-2000,Top=-2000,Opacity=0,ShowInTaskbar=false,ShowActivated=false};
@@ -147,9 +196,10 @@ internal static class PanelSettingsTests {
     [STAThread] static int Main(string[] args){
         try{
             var app=Assembly.LoadFrom(Path.GetFullPath(args[0]));
-            if(args.Length==3)LogonWait(app,args[2]);
+            if(args.Length==3&&args[2]=="notifications")Notifications(app);
+            else if(args.Length==3)LogonWait(app,args[2]);
             else PrivateRegistry(args[1],()=>{Preferences(app);Material(app);});
-            Console.WriteLine("PASS "+(args.Length==3?"desktop readiness "+args[2]:"independent preferences, reset, legacy material, actual Dock endpoints and blur")+" ("+IntPtr.Size*8+" bit)");
+            Console.WriteLine("PASS "+(args.Length==3?args[2]:"preferences, notification selector, panel material and blur")+" ("+IntPtr.Size*8+" bit)");
             return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }

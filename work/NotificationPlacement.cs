@@ -21,6 +21,14 @@ internal sealed class NotificationPlacement : IDisposable {
     readonly DispatcherTimer timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(90)};
     readonly IntPtr bar;
     bool privateMode;
+    bool islandMode;
+    internal void SetIsland(bool value){
+        if(islandMode==value)return;
+        islandMode=value;
+        // Let native cards already on screen finish when switching destinations.
+        foreach(var c in cards)c.RevealRequested=value&&!privateMode;
+        Arrange();
+    }
     internal Action<IntPtr> OnPrivateCard;
     internal void SetPrivate(bool value){
         if(value==privateMode)return;
@@ -95,7 +103,7 @@ internal sealed class NotificationPlacement : IDisposable {
             Desktop.Rect r;
             if(!Bounds(c,out r)){cards.Remove(c);continue;}
             var screen=c.Screen;var area=screen.WorkingArea;
-            if(privateMode&&!c.RevealRequested){
+            if((privateMode||islandMode)&&!c.RevealRequested){
                 // Leave the original action alive for Notification Center while the
                 // Dock displays the redacted banner. Restore placement on exit.
                 var outside=new Point(SystemInformation.VirtualScreen.Left-(r.Right-r.Left)-32,SystemInformation.VirtualScreen.Top);

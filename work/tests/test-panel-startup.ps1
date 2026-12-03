@@ -1,7 +1,8 @@
 param(
     [ValidateSet('x64','x86')][string]$Architecture = 'x64',
     [string]$AppPath,
-    [switch]$LogonTask
+    [switch]$LogonTask,
+    [switch]$Notifications
 )
 $ErrorActionPreference = 'Stop'
 $work = Split-Path $PSScriptRoot
@@ -24,6 +25,10 @@ try {
     foreach ($mode in @('ready','late','stop')) {
         & $probe $app $hive $mode
         if ($LASTEXITCODE) { throw "Desktop readiness regression ($mode)" }
+    }
+    if ($Notifications) {
+        & $probe $app (Join-Path $scratch 'notifications.hiv') notifications
+        if ($LASTEXITCODE) { throw 'Notification presentation regression' }
     }
     if ($LogonTask) {
         $logon = Join-Path $scratch 'Logon task sample.exe'

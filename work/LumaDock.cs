@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.2.5.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.2.6.0")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -499,6 +499,11 @@ internal sealed partial class Dock : Window {
         if(dock&&desktopLayout!=null&&(first||(prior&DockFeature.Dock)==0))desktopLayout.CaptureBeforeDock();
         bool barAreaChange=first||((prior^next)&(DockFeature.Bar|DockFeature.AutoHideBar))!=0;
         if(!first&&barAreaChange&&dock&&desktopLayout!=null)desktopLayout.BeforeBarChange();
+        bool islandNotices=Enabled(DockFeature.IslandNotifications)&&Enabled(DockFeature.Island);
+        if(banners!=null&&((top&&status==null)||(!top&&(status!=null||!islandNotices)))){
+            banners.Dispose();banners=null;
+        }
+        if(banners!=null&&!islandNotices)banners.SetIsland(null);
         if(!top&&status!=null){
             if(island!=null)island.Owner=null;
             if(banners!=null){banners.Dispose();banners=null;}
@@ -508,7 +513,6 @@ internal sealed partial class Dock : Window {
         }
         if(top&&status==null){
             barHidden=false;status=new ShellBars(OpenLauncher,CloseLauncher,()=>Launch(taskManagerPath),()=>Launch("ms-settings:taskbar"));status.Show();
-            if(!preview)banners=new MessageBanners(status,!Enabled(DockFeature.HideNotificationDetails));
         }
         if(banners!=null)banners.SetDetails(!Enabled(DockFeature.HideNotificationDetails));
         if(top&&!preview){
@@ -524,6 +528,10 @@ internal sealed partial class Dock : Window {
             if(island==null){island=new Island();island.Show();}
             island.Owner=status;if(lastTint.HasValue)island.Tint(lastTint.Value);
         }else if(island!=null){island.Close();island=null;}
+        if(!preview&&(top||islandNotices)){
+            if(banners==null)banners=new MessageBanners((Window)status??island,!Enabled(DockFeature.HideNotificationDetails),islandNotices?island:null);
+            else banners.SetIsland(islandNotices?island:null);
+        }
         if(dock){
             if(!IsVisible)Show();
             if(guardReady&&!replacesTaskbar){ShellBars.ReplaceTaskbar(true);replacesTaskbar=true;}
@@ -822,7 +830,7 @@ internal sealed partial class Dock : Window {
     Color? captionTint;
     void UpdateBar(bool large,bool coversTop,bool fullscreen,System.Drawing.Point mouse,System.Drawing.Rectangle screen){
         if(status==null){
-            if(island!=null){island.BeginAnimation(Window.TopProperty,null);island.Top=3;island.Topmost=large&&!coversTop;}
+            if(island!=null){island.BeginAnimation(Window.TopProperty,null);island.Top=3;island.Topmost=island.ShowingNotice&&!fullscreen||large&&!coversTop;}
             barHidden=false;return;
         }
         bool auto=Enabled(DockFeature.AutoHideBar),match=Enabled(DockFeature.MatchCaption);
@@ -834,7 +842,8 @@ internal sealed partial class Dock : Window {
         }
         bool filled=(auto||match)?barApplication!=IntPtr.Zero:large;
         bool edge=screen.Contains(mouse)&&mouse.Y<=screen.Top+2;
-        if(edge||status.IsMouseOver||status.PanelOpen||launcher!=null||(island!=null&&island.IsMouseOver))keepBarUntil=now.AddMilliseconds(350);
+        bool notice=island!=null&&island.ShowingNotice&&!fullscreen;
+        if(edge||status.IsMouseOver||status.PanelOpen||launcher!=null||(island!=null&&island.IsMouseOver)||notice)keepBarUntil=now.AddMilliseconds(350);
         bool hide=auto&&filled&&now>=keepBarUntil;
         if(auto){
             status.Width=SystemParameters.PrimaryScreenWidth;
@@ -846,7 +855,7 @@ internal sealed partial class Dock : Window {
         }
         bool onTop=(!auto||filled)&&(!fullscreen||edge||status.PanelOpen||launcher!=null);
         if(status.Topmost!=onTop)status.Topmost=onTop;
-        if(island!=null&&island.Topmost!=onTop)island.Topmost=onTop;
+        if(island!=null&&island.Topmost!=(onTop||notice))island.Topmost=onTop||notice;
         if(auto&&filled&&edge&&!hide&&GetAncestor(WindowFromPoint(mouse),2)!=new WindowInteropHelper(status).Handle){
             RaiseOverlay(status);if(island!=null)RaiseOverlay(island);
         }
@@ -887,7 +896,7 @@ internal sealed partial class Dock : Window {
         bool yieldBar=(upperEdge!=null&&upperEdge.OverlapsBar(foreground)||
             fullscreen!=IntPtr.Zero&&FullscreenSession.NativePresentation(foreground))&&
             launcher==null&&(status==null||!status.PanelOpen);
-        YieldBarWindow(status,yieldBar);YieldBarWindow(island,yieldBar);
+        YieldBarWindow(status,yieldBar);if(island!=null)YieldBarWindow(island,yieldBar&&(fullscreen!=IntPtr.Zero||!island.ShowingNotice));
         if(!Enabled(DockFeature.Dock))return;
         bool bottom=screen.Contains(mouse)&&mouse.Y>=screen.Bottom-2;
         bool enteringFullscreen=fullscreen!=IntPtr.Zero&&fullscreen!=fullscreenWindow;

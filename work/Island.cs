@@ -43,6 +43,8 @@ internal sealed class Island : Window {
     Session session {get{return (Session)currentSession;}set{currentSession=value;}}
     bool expanded,reading,closed,playing,hasMedia,canSeek,commandPending;
     bool waveAnimated;
+    Action openNotice;
+    internal bool ShowingNotice {get{return openNotice!=null;}}
     int metadataRevision;
     int loadedRevision=-1;
     DateTime retryMetadata;
@@ -61,6 +63,7 @@ internal sealed class Island : Window {
         detailWave=Part<StackPanel>("DetailWave");
         foreach(var band in new[]{wave,detailWave})for(int i=0;i<6;i++)band.Children.Add(new Border{Width=2.5,Height=4,Margin=new Thickness(1,0,1,0),CornerRadius=new CornerRadius(2),Background=Brushes.LightSteelBlue});
         prev.Click+=(s,e)=>Transport(-1);play.Click+=(s,e)=>Transport(0);next.Click+=(s,e)=>Transport(1);
+        Part<Button>("Notice").Click+=(s,e)=>{e.Handled=true;if(openNotice!=null)openNotice();};
         rail.MouseLeftButtonDown+=(s,e)=>{e.Handled=true;if(!canSeek||commandPending)return;rail.Focus();dragging=rail.CaptureMouse();PreviewSeek(e);};
         rail.MouseMove+=(s,e)=>{if(dragging)PreviewSeek(e);};
         rail.MouseLeftButtonUp+=(s,e)=>{e.Handled=true;if(!dragging)return;PreviewSeek(e);dragging=false;rail.ReleaseMouseCapture();Seek(fraction);};
@@ -339,15 +342,34 @@ internal sealed class Island : Window {
         return new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?260:0)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}};
     }
     void ResizeShell(){
-        shell.BeginAnimation(WidthProperty,Motion(shell.Width,expanded?(hasMedia?360:296):206));
-        shell.BeginAnimation(HeightProperty,Motion(shell.Height,expanded?(hasMedia?175:76):28));
+        shell.BeginAnimation(WidthProperty,Motion(shell.Width,ShowingNotice?352:expanded?(hasMedia?360:296):206));
+        shell.BeginAnimation(HeightProperty,Motion(shell.Height,ShowingNotice?78:expanded?(hasMedia?175:76):28));
+    }
+    internal void ShowNotice(string heading,string preview,Action open){
+        if(dragging)rail.ReleaseMouseCapture();
+        openNotice=open;
+        Part<TextBlock>("NoticeHeading").Text=heading;
+        Part<TextBlock>("NoticePreview").Text=preview;
+        compact.Visibility=detail.Visibility=Visibility.Collapsed;
+        Part<Button>("Notice").Visibility=Visibility.Visible;
+        ResizeShell();
+    }
+    internal void ClearNotice(){
+        if(!ShowingNotice)return;
+        openNotice=null;
+        Part<Button>("Notice").Visibility=Visibility.Collapsed;
+        Part<TextBlock>("NoticeHeading").Text=Part<TextBlock>("NoticePreview").Text="";
+        expanded=expanded&&IsMouseOver;
+        detail.Visibility=expanded?Visibility.Visible:Visibility.Collapsed;
+        compact.Visibility=expanded?Visibility.Collapsed:Visibility.Visible;
+        ResizeShell();
     }
     void Hover(bool over){
         hover.BeginAnimation(ScaleTransform.ScaleXProperty,Motion(hover.ScaleX,over?1.018:1));
         hover.BeginAnimation(ScaleTransform.ScaleYProperty,Motion(hover.ScaleY,over?1.025:1));
     }
     internal void Expand(bool value){
-        if(expanded==value)return;expanded=value;ResizeShell();
+        if(ShowingNotice||expanded==value)return;expanded=value;ResizeShell();
         compact.Visibility=value?Visibility.Collapsed:Visibility.Visible;
         detail.Visibility=value?Visibility.Visible:Visibility.Collapsed;
         if(value){
