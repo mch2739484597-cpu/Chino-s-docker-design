@@ -146,7 +146,15 @@ internal sealed class ShellBars : Window {
         PreviewMouseLeftButtonDown+=(s,e)=>{if(!left.IsMouseOver && !row.IsMouseOver){if(panel!=null)Frost.Retract(panel);RequestTray(false);}};
         row.Effect=TextShadow();left.Effect=TextShadow();
         var frame=new Border{Background=BarHitSurface,Padding=new Thickness(8,0,10,0),Child=layout};Content=frame;
-        var apps=new TextBlock{Text="\uE70D",RenderTransformOrigin=new Point(.5,.5),RenderTransform=trayArrow};AddGlyph(apps,"所有托盘图标",Overflow);row.Children.Add(appIcons);
+        var arrow=new TextBlock{Text="\uE70D",FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=15,
+            Foreground=Brushes.White,RenderTransformOrigin=new Point(.5,.5),RenderTransform=trayArrow};
+        // Explorer can consume mouse-up while dismissing its flyout. Toggle on
+        // press, and rotate only the glyph so the button stays at a fixed hit area.
+        var trayButton=new Button{ClickMode=ClickMode.Press,Cursor=Cursors.Hand,ToolTip="所有托盘图标",
+            Style=new Style(typeof(Button)),Content=new Border{Background=Brushes.Transparent,Padding=new Thickness(5,3,5,3),Child=arrow},
+            Template=new ControlTemplate(typeof(Button)){VisualTree=new FrameworkElementFactory(typeof(ContentPresenter))}};
+        AutomationProperties.SetName(trayButton,"所有托盘图标");trayButton.Click+=(s,e)=>Overflow();
+        row.Children.Add(trayButton);row.Children.Add(appIcons);
         var powerMenu=new Button();
         powerMenu.Style=new Style(typeof(Button));
         powerMenu.Template=new ControlTemplate(typeof(Button)){VisualTree=new FrameworkElementFactory(typeof(ContentPresenter))};
@@ -219,19 +227,29 @@ internal sealed class ShellBars : Window {
             name.IndexOf("隐藏",StringComparison.Ordinal)>=0||name.IndexOf("hidden icons",StringComparison.OrdinalIgnoreCase)>=0||
             name.IndexOf("system tray overflow",StringComparison.OrdinalIgnoreCase)>=0||name.IndexOf("溢出",StringComparison.Ordinal)>=0;
     }
+    static bool InvokeTrayButton(AutomationElement el,bool show){
+        if(!IsChevron(el))return false;
+        object pattern;
+        if(el.TryGetCurrentPattern(InvokePattern.Pattern,out pattern)){if(TrayVisible()!=show)((InvokePattern)pattern).Invoke();return true;}
+        if(el.TryGetCurrentPattern(TogglePattern.Pattern,out pattern)){if(TrayVisible()!=show)((TogglePattern)pattern).Toggle();return true;}
+        return false;
+    }
     internal static bool SetNativeTray(bool show){
         try{
             if(TrayVisible()==show)return true;
             var bar=FindWindow("Shell_TrayWnd",null);if(bar==IntPtr.Zero)return false;
             var root=AutomationElement.FromHandle(bar);
+            var focused=AutomationElement.FocusedElement;
+            if(focused!=null&&focused.Current.ProcessId==root.Current.ProcessId&&InvokeTrayButton(focused,show))return true;
+            var notify=FindWindowEx(bar,IntPtr.Zero,"TrayNotifyWnd",null);
+            var classic=notify==IntPtr.Zero?IntPtr.Zero:FindWindowEx(notify,IntPtr.Zero,"Button",null);
+            if(classic!=IntPtr.Zero&&InvokeTrayButton(AutomationElement.FromHandle(classic),show))return true;
+            var chevron=root.FindFirst(TreeScope.Descendants,new OrCondition(
+                new PropertyCondition(AutomationElement.AutomationIdProperty,"SystemTrayIcon"),
+                new PropertyCondition(AutomationElement.AutomationIdProperty,"SystemTray.ChevronButton")));
+            if(InvokeTrayButton(chevron,show))return true;
             var nodes=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button));
-            foreach(AutomationElement el in nodes){
-                if(!IsChevron(el))continue;
-                object p;
-                if(el.TryGetCurrentPattern(InvokePattern.Pattern,out p)){if(TrayVisible()!=show)((InvokePattern)p).Invoke();return true;}
-                if(el.TryGetCurrentPattern(TogglePattern.Pattern,out p)){if(TrayVisible()!=show)((TogglePattern)p).Toggle();return true;}
-
-            }
+            foreach(AutomationElement el in nodes)if(InvokeTrayButton(el,show))return true;
             var active=AutomationElement.FocusedElement;
             if(active!=null&&active.Current.ProcessId==root.Current.ProcessId&&IsChevron(active)){if(TrayVisible()!=show)MediaKey(0x0D);return true;}
         }catch(ElementNotAvailableException){}catch(InvalidOperationException){}catch(COMException){}
@@ -443,10 +461,10 @@ internal sealed class ShellBars : Window {
         if(w!=IntPtr.Zero && !TrayGlass.Suppress(w))MaskUnshapedTray(w);
     }
     bool CurrentTrayRequest(int request){return IsVisible && request==trayRequest;}
-    async Task InvokeChevron(bool show,int request){
+    async Task<bool> InvokeChevron(bool show,int request){
         // UI Automation can block inside Explorer. Isolate that call so abandoning
         // a request cannot leave a worker waiting to toggle a later tray.
-        if(!CurrentTrayRequest(request)||TrayVisible()==show)return;
+        if(!CurrentTrayRequest(request)||TrayVisible()==show)return true;
         var start=new ProcessStartInfo(typeof(ShellBars).Assembly.Location,show?"--tray-open":"--tray-close"){
             UseShellExecute=false,CreateNoWindow=true
         };
@@ -458,6 +476,7 @@ internal sealed class ShellBars : Window {
                     if(TrayVisible()==show)break;
                     await Task.Delay(12);
                 }
+                return TrayVisible()==show||!worker.HasExited||worker.ExitCode==0;
             }finally{
                 try{if(!worker.HasExited)worker.Kill();}catch(InvalidOperationException){}
             }
@@ -513,10 +532,18 @@ internal sealed class ShellBars : Window {
             await Task.Delay(16);
         if(!CurrentTrayRequest(request))return;
         if(!TrayVisible())ClearTrayGlass();
-        else if(glass.Preparing)ClearTrayGlass(); // Release the native grid in place if Explorer cannot provide a complete frame.
+        else if(glass.Preparing){
+            // The capture worker keeps sampling while Explorer populates the
+            // toolbar. Keep its original pixels masked throughout that wait.
+            glass.OfferCaptureRetry(()=>RequestTray(true));
+        }
     }
     async Task ChangeTray(bool show,int request){
+        if(show)await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
 
+        // An auto-hidden taskbar can withdraw its chevron from the accessibility tree.
+        // Wake the notification area while the isolated UIA helper is starting.
+        if(show&&CurrentTrayRequest(request)&&!TrayVisible()&&ScreenEdge.NativeAutoHide())Shortcut(0x5B,0x42);
         for(int attempt=0;attempt<3&&CurrentTrayRequest(request)&&TrayVisible()!=show;attempt++){
             if(show){
                 PrepareCurrentTray();
@@ -527,9 +554,9 @@ internal sealed class ShellBars : Window {
                 }
             }
             if(!show && Desktop.GetForegroundWindow()==TrayHandle())MediaKey(0x1B);
-            else await InvokeChevron(show,request);
+            else if(!await InvokeChevron(show,request))continue;
             var clock=Stopwatch.StartNew();
-            while(CurrentTrayRequest(request)&&TrayVisible()!=show&&clock.ElapsedMilliseconds<850){
+            while(CurrentTrayRequest(request)&&TrayVisible()!=show&&clock.ElapsedMilliseconds<350){
                 if(show)PrepareCurrentTray();
                 await Task.Delay(25);
             }

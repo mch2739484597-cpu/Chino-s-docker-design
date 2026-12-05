@@ -63,14 +63,6 @@ internal sealed class TrayGlass : IDisposable {
         try{
             var loaded=await Task.Run(()=>Load(key,bounds.Size));
             if(loaded!=null){stored=loaded;storedKey=key;return;}
-            if(!captureSlot.Wait(0))return;
-            try{
-                var first=await Task.Run(()=>Read(w,bounds,null));
-                if(first==null)return;
-                await Task.Delay(50);
-                var second=await Task.Run(()=>Read(w,bounds,null));
-                if(cache==null&&second!=null&&second.Agrees(first))Remember(w,second);
-            }finally{captureSlot.Release();}
         }catch(Exception){}
     }
     static bool ValidSize(Drawing.Rectangle b){return b.Width>0&&b.Height>0&&b.Width<=4096&&b.Height<=4096&&(long)b.Width*b.Height<=4194304;}
@@ -166,25 +158,49 @@ internal sealed class TrayGlass : IDisposable {
         }
         window.Width=rect.Width/dpi;window.Height=rect.Height/dpi;window.Left=rect.X/dpi;window.Top=rect.Y/dpi;
         if(frame!=null)return;
-        frame=Frost.Frame(window,owner,tint,new Thickness(0),appearance:PanelAppearance.Read(GlassPanel.Tray));cells.Children.Add(hover);
+        frame=new Border{CornerRadius=new CornerRadius(23),Background=new SolidColorBrush(Color.FromArgb(238,tint.R,tint.G,tint.B))};
+        PrepareMaterial(rect);
+        cells.Children.Add(hover);
         frame.Child=grid=new Grid{Children={cells,art}};window.Content=new Grid{Children={frame}};
         var h=new WindowInteropHelper(window).EnsureHandle();
         SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x08000080);
         HwndSource.FromHwnd(h).AddHook(ShellBars.NoActivateOnClick);
     }
+    async void PrepareMaterial(Drawing.Rectangle rect){
+        try{
+            var material=await PanelGlass.TraySurface(window,rect,tint,PanelAppearance.Read(GlassPanel.Tray));
+            if(Active&&material!=null)frame.Background=material;
+        }catch(ArgumentException){}catch(System.ComponentModel.Win32Exception){}
+    }
     void Reveal(){
         if(window.IsVisible)return;
-        AnimateIn(frame,0);window.Show();
+        // Start the motion when WPF has painted the new HWND. Creating the
+        // glass surface on a cold open can take longer than the animation.
+        frame.Opacity=0;
+        window.ContentRendered+=(s,e)=>{
+            if(!Active)return;
+            AnimateIn(frame,0);frame.Opacity=1;
+        };
+        window.Show();
     }
     internal void Preview(IntPtr w){
-        Desktop.Rect r;if(w==IntPtr.Zero||stored==null||!Desktop.GetWindowRect(w,out r))return;
-        var dest=Destination(r.Right-r.Left,r.Bottom-r.Top);
-        if(storedKey!=Key(w,dest.Size))return;
-        View(dest);art.Source=stored;Reveal();
+        Desktop.Rect r;
+        var size=new Drawing.Size((int)(165*dpi),(int)(52*dpi));
+        if(w!=IntPtr.Zero&&Desktop.GetWindowRect(w,out r)){
+            var rect=Drawing.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
+            if(ValidSize(rect))size=rect.Size;
+        }
+        View(Destination(size.Width,size.Height));
+        if(w!=IntPtr.Zero&&stored!=null&&storedKey==Key(w,size))art.Source=stored;
+        else frame.Child=new TextBlock{Text="正在读取托盘图标…",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+        Reveal();
     }
     internal void Retry(Action retry){
         if(frame==null)View(Destination((int)(165*dpi),(int)(52*dpi)));
         frame.Child=QuickControls.ActionButton("重新读取托盘图标",retry);Reveal();
+    }
+    internal void OfferCaptureRetry(Action retry){
+        if(art.Source==null)Retry(retry);
     }
     internal void UpdateClassicBounds(IntPtr native,Drawing.Rectangle rect){
         if(tray!=native||rect==bounds||!Active)return;
@@ -192,7 +208,7 @@ internal sealed class TrayGlass : IDisposable {
         if(frame!=null)View(rect);
     }
     internal void Start(IntPtr native,Drawing.Rectangle rect){
-        tray=native;bounds=rect;age.Restart();timer.Start();Tick();
+        tray=native;bounds=rect;View(rect);age.Restart();timer.Start();Tick();
     }
     internal void Retract(){
         if(disposed||closing)return;
@@ -227,10 +243,10 @@ internal sealed class TrayGlass : IDisposable {
         var identity=new System.Text.StringBuilder().Append(bounds.Size);
         var request=new CacheRequest();request.Add(AutomationElement.NameProperty);request.Add(AutomationElement.BoundingRectangleProperty);request.Add(AutomationElement.ControlTypeProperty);
         using(request.Activate()){
-            var nodes=AutomationElement.FromHandle(tray).FindAll(TreeScope.Descendants,System.Windows.Automation.Condition.TrueCondition);
+            var nodes=AutomationElement.FromHandle(tray).FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,classic?ControlType.Button:ControlType.Image));
             foreach(AutomationElement node in nodes){
                 bool button=classic&&node.Cached.ControlType==ControlType.Button;
-                if(!(classic?button:node.Cached.ControlType==ControlType.Image)){identity.Append('|').Append(node.Cached.Name);continue;}
+
                 identity.Append("|icon:").Append(node.Cached.Name);
                 var b=node.Cached.BoundingRectangle;
                 if(b.IsEmpty || b.Width<=0)continue;
@@ -240,12 +256,15 @@ internal sealed class TrayGlass : IDisposable {
                     int side=Math.Min(Math.Min(r.Width,r.Height),Math.Max(8,(int)Math.Round(20*Desktop.WindowDpi(tray)/96.0)));
                     r=new Drawing.Rectangle(r.X+(r.Width-side)/2,r.Y+(r.Height-side)/2,side,side);
                 }
-                if(!new Drawing.Rectangle(Drawing.Point.Empty,bounds.Size).Contains(r))return null;
+                // Accessibility rectangles may include a border pixel outside
+                // the flyout, or an item Explorer has already scrolled away.
+                r=Drawing.Rectangle.Intersect(r,new Drawing.Rectangle(Drawing.Point.Empty,bounds.Size));
+                if(r.Width<2||r.Height<2)continue;
                 boxes.Add(r);
             }
         }
         var key=identity.ToString();
-        if(reusable!=null && reusable.Identity==key && System.Linq.Enumerable.SequenceEqual(reusable.Boxes,boxes))return reusable;
+        if(reusable!=null && classic && reusable.Identity==key && System.Linq.Enumerable.SequenceEqual(reusable.Boxes,boxes))return reusable;
         if(boxes.Count==0)return null;
         int w=bounds.Width,h=bounds.Height;
         var raw=new byte[w*h*4];var pixels=new byte[raw.Length];

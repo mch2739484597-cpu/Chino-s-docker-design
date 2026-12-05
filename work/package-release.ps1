@@ -69,7 +69,7 @@ $manifestDir = Join-Path $root 'updates'
 [void][IO.Directory]::CreateDirectory($manifestDir)
 $asset = Get-Item -LiteralPath $target
 $descriptor = [ordered]@{
-    tag_name = "v$release"
+    tag_name = if ($version.Revision -gt 0) { "v$version" } else { "v$release" }
     draft = $false
     prerelease = $false
     assets = @([ordered]@{

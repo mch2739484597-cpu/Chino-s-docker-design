@@ -26,10 +26,14 @@ internal sealed class Island : Window {
     DateTime accessibleSample;
     double? accessiblePosition;
     double cloudDuration;
+    double publishedDuration;
     double? cloudFraction;
     DateTime cloudSample;
     IntPtr sampledPlayer;
-    int cloudRevision=-1;
+    string trackKey;
+    bool haveArt,lowerBound;
+    DateTime retryAlbum;
+    readonly PlaybackClock backgroundClock=new PlaybackClock();
     bool dragging;
     double fraction;
     readonly TextBlock clock,song,artist,elapsed,remaining;
@@ -99,6 +103,7 @@ internal sealed class Island : Window {
         fraction=0;canSeek=false;session=selected;metadataRevision++;loadedRevision=-1;
         retryMetadata=DateTime.MinValue;song.Text=artist.Text="";
         try{if(session!=null)session.MediaPropertiesChanged+=MetadataChanged;}catch(System.Runtime.InteropServices.COMException){}
+        trackKey=null;cloudSample=DateTime.MinValue;cloudFraction=null;cloudDuration=0;
         SetArt(null);
     }
     void MetadataChanged(Session sender,MediaPropertiesChangedEventArgs args){
@@ -121,6 +126,7 @@ internal sealed class Island : Window {
         }catch(Exception){return null;}
     }
     void SetArt(ImageSource image){
+        haveArt=image!=null;
         Brush brush=image==null?fallback:(Brush)new ImageBrush(image){Stretch=Stretch.UniformToFill};
         var accent=CoverAccent(image as BitmapSource);
         progress.Background=new LinearGradientBrush(accent,WallpaperTint.Mix(accent,Colors.White,.38,255),0);
@@ -199,25 +205,37 @@ internal sealed class Island : Window {
             if(!running){
                 var stream=await Task.Run(()=>AudioStatus.PlayingMusicOutput());
                 if(closed)return;
-                if(stream!=null&&stream.Player!=player){ShowMusicOutput(stream);return;}
-                if(state==null||state.PlaybackStatus!=Status.Paused){ShowMusicOutput(stream);return;}
-                running=stream!=null&&stream.Peak>.0001f;
+                if(stream!=null&&stream.Player!=player){
+                    var match=manager==null?null:manager.GetSessions().FirstOrDefault(s=>AudioStatus.MusicPlayerName(s.SourceAppUserModelId)==stream.Player);
+                    state=Playback(match);
+                    if(state==null){ShowMusicOutput(stream);return;}
+                    selected=match;source=match.SourceAppUserModelId;player=stream.Player;
+                }
+                if(state==null||state.PlaybackStatus!=Status.Paused&&state.PlaybackStatus!=Status.Playing){ShowMusicOutput(stream);return;}
+                running=state.PlaybackStatus==Status.Playing||stream!=null&&stream.Peak>.0001f;
             }
             Select(selected);
             SetMode(true,running);
             if(String.IsNullOrWhiteSpace(song.Text))song.Text=player??"媒体播放";
-            if(metadataRevision!=loadedRevision&&DateTime.UtcNow>=retryMetadata){
+            if(DateTime.UtcNow>=retryMetadata){
                 int version=metadataRevision;
                 retryMetadata=DateTime.UtcNow.AddSeconds(5);
                 GlobalSystemMediaTransportControlsSessionMediaProperties props=null;
                 try{props=await Desktop.Result<GlobalSystemMediaTransportControlsSessionMediaProperties>(selected.TryGetMediaPropertiesAsync());}catch(Exception){}
                 if(closed || version!=metadataRevision)return;
-                if(props!=null){
-                    song.Text=String.IsNullOrWhiteSpace(props.Title)?player??"媒体播放":props.Title;
+                if(props!=null&&!String.IsNullOrWhiteSpace(props.Title)){
+                    song.Text=props.Title;
                     artist.Text=String.IsNullOrWhiteSpace(props.Artist)?props.AlbumArtist:props.Artist;
-                    var cover=await Cover(props.Thumbnail);
+                    string key=source+"\n"+song.Text+"\n"+artist.Text+"\n"+props.AlbumTitle;
+                    if(key!=trackKey){
+                        lowerBound=trackKey==null;trackKey=key;SetArt(null);
+                        backgroundClock.Reset();cloudSample=accessibleSample=retryAlbum=DateTime.MinValue;
+                        publishedDuration=cloudDuration=0;cloudFraction=accessiblePosition=null;
+                    }
+                    var cover=haveArt&&version==loadedRevision?null:await Cover(props.Thumbnail);
                     if(closed || version!=metadataRevision)return;
-                    SetArt(cover);if(!String.IsNullOrWhiteSpace(props.Title))loadedRevision=version;
+                    if(cover!=null)SetArt(cover);loadedRevision=version;
+                    if(haveArt)retryMetadata=DateTime.UtcNow.AddSeconds(15);
                 }
             }
             var controls=state.Controls;prev.IsEnabled=controls.IsPreviousEnabled;next.IsEnabled=controls.IsNextEnabled;
@@ -229,28 +247,44 @@ internal sealed class Island : Window {
             var first=timeline.StartTime;var last=timeline.EndTime;
             if(last<=first&&timeline.MaxSeekTime>timeline.MinSeekTime){first=timeline.MinSeekTime;last=timeline.MaxSeekTime;}
             bool local=last<=first&&player=="网易云音乐";
-            if(!local||cloudRevision!=metadataRevision){
-                cloudRevision=metadataRevision;cloudFraction=null;cloudDuration=0;cloudSample=DateTime.MinValue;
-            }
             cloudMode=local;
             bool probeAccessible=true;
-            if(local&&expanded){
+            if(trackKey!=null)backgroundClock.Update(running,state.PlaybackRate??1);
+            if(last>first)publishedDuration=(last-first).TotalSeconds;
+            else if(publishedDuration>0&&trackKey!=null){
+                double pos=Math.Min(publishedDuration,backgroundClock.Position);
+                canSeek=accessibleMode=cloudMode=false;rail.Cursor=Cursors.Arrow;rail.Opacity=1;
+                rail.ToolTip="根据上次收到的播放位置推算";
+                fraction=pos/publishedDuration;progress.Width=rail.ActualWidth*fraction;
+                elapsed.Text="≈"+TimeLabel(pos);remaining.Text="−"+TimeLabel(publishedDuration-pos);return;
+            }
+            if(local&&trackKey!=null){
                 var visiblePlayer=CloudTimeline.VisiblePlayer();
                 probeAccessible=visiblePlayer!=IntPtr.Zero;
                 if(visiblePlayer!=sampledPlayer){accessibleSample=DateTime.MinValue;accessiblePosition=null;}
-                if(visiblePlayer!=sampledPlayer||(DateTime.UtcNow-cloudSample).TotalSeconds>(cloudFraction.HasValue||!probeAccessible?15:3)){
+                if(visiblePlayer!=sampledPlayer||(DateTime.UtcNow-cloudSample).TotalSeconds>(probeAccessible&&expanded?3:12)){
                     int revision=metadataRevision;
                     var value=await cloud.Sample(song.Text,artist.Text,null);
-                    if(closed||selected!=session||revision!=metadataRevision||!expanded||dragging||commandPending)return;
+                    if(closed||selected!=session||revision!=metadataRevision||dragging||commandPending)return;
                     sampledPlayer=visiblePlayer;cloudSample=DateTime.UtcNow;
                     cloudFraction=value==null?null:value.Fraction;
-                    cloudDuration=value==null?0:value.Duration;
+                    if(value!=null){
+                        cloudDuration=value.Duration;
+                        if(value.Fraction.HasValue){backgroundClock.Align(value.Duration*value.Fraction.Value);lowerBound=false;}
+                        if(!haveArt&&value.Artwork!=null&&DateTime.UtcNow>=retryAlbum){
+                            retryAlbum=DateTime.UtcNow.AddSeconds(30);LoadAlbum(value.Artwork,trackKey);
+                        }
+                    }
                 }
-                if(probeAccessible&&cloudFraction.HasValue&&cloudDuration>0){
+                if(cloudDuration>0){
                     accessibleMode=percentOnly=false;
-                    start=minSeek=TimeSpan.Zero;end=maxSeek=TimeSpan.FromSeconds(cloudDuration);canSeek=true;rail.Opacity=1;rail.Cursor=Cursors.Hand;rail.ToolTip="点击或拖动调整网易云音乐进度";
-                    double pos=Math.Min(cloudDuration,cloudFraction.Value*cloudDuration+(playing?Math.Max(0,(DateTime.UtcNow-cloudSample).TotalSeconds):0));
-                    fraction=pos/cloudDuration;progress.Width=rail.ActualWidth*fraction;elapsed.Text=TimeLabel(pos);remaining.Text="−"+TimeLabel(cloudDuration-pos);return;
+                    start=minSeek=TimeSpan.Zero;end=maxSeek=TimeSpan.FromSeconds(cloudDuration);canSeek=probeAccessible&&cloudFraction.HasValue;
+                    rail.Opacity=1;rail.Cursor=canSeek?Cursors.Hand:Cursors.Arrow;
+                    rail.ToolTip=canSeek?"点击或拖动调整网易云音乐进度":lowerBound?"从识别到这首歌起累计的播放时间":"根据播放状态推算，下次取得播放器进度时校准";
+                    double pos=Math.Min(cloudDuration,backgroundClock.Position);
+                    fraction=pos/cloudDuration;progress.Width=rail.ActualWidth*fraction;
+                    elapsed.Text=(lowerBound?"≥":canSeek?"":"≈")+TimeLabel(pos);
+                    remaining.Text=lowerBound?"共 "+TimeLabel(cloudDuration):"−"+TimeLabel(cloudDuration-pos);return;
                 }
             }
             if(expanded&&probeAccessible&&(!controls.IsPlaybackPositionEnabled||last<=first)){
@@ -283,9 +317,16 @@ internal sealed class Island : Window {
                 if(playing && timeline.LastUpdatedTime.Year>2000)position+=age*(state.PlaybackRate??1);
                 double duration=(end-start).TotalSeconds;
                 double t=Math.Max(0,Math.Min(duration,position-start.TotalSeconds));
+                backgroundClock.Align(t);lowerBound=false;
                 elapsed.Text=TimeLabel(t);remaining.Text="−"+TimeLabel(duration-t);
                 fraction=t/duration;progress.Width=rail.ActualWidth*fraction;
             }
+    }
+    async void LoadAlbum(Uri uri,string key){
+        try{
+            var image=await Cover(RandomAccessStreamReference.CreateFromUri(uri));
+            if(!closed&&trackKey==key&&!haveArt&&image!=null)SetArt(image);
+        }catch(Exception){}
     }
     static string TimeLabel(double s){int seconds=(int)Math.Floor(s);return String.Format("{0}:{1:00}",seconds/60,seconds%60);}
     void SetMode(bool active,bool running){
@@ -333,7 +374,9 @@ internal sealed class Island : Window {
             if(accessibleMode){accessiblePosition=await accessible.Position(target.SourceAppUserModelId,fraction);accessibleSample=DateTime.MinValue;}
             else if(cloudMode){
                 var value=await cloud.Sample(song.Text,artist.Text,Math.Max(0,Math.Min(1,fraction)));
-                cloudSample=DateTime.MinValue;if(value!=null){cloudFraction=value.Fraction;cloudDuration=value.Duration;}
+                cloudSample=DateTime.MinValue;if(target==session&&value!=null&&value.Fraction.HasValue){
+                    cloudFraction=value.Fraction;cloudDuration=value.Duration;backgroundClock.Align(value.Duration*value.Fraction.Value);lowerBound=false;
+                }
             }else await Desktop.Result<bool>(target.TryChangePlaybackPositionAsync(Math.Max(minSeek.Ticks,Math.Min(maxSeek.Ticks,ticks))));
         }
         catch(Exception){}finally{commandPending=false;ReadMedia();}
@@ -348,17 +391,24 @@ internal sealed class Island : Window {
     internal void ShowNotice(string heading,string preview,Action open){
         if(dragging)rail.ReleaseMouseCapture();
         openNotice=open;
+        Part<TextBlock>("NoticeHeading").ClearValue(System.Windows.Automation.AutomationProperties.NameProperty);
+        Part<TextBlock>("NoticePreview").ClearValue(System.Windows.Automation.AutomationProperties.NameProperty);
         Part<TextBlock>("NoticeHeading").Text=heading;
         Part<TextBlock>("NoticePreview").Text=preview;
         compact.Visibility=detail.Visibility=Visibility.Collapsed;
         Part<Button>("Notice").Visibility=Visibility.Visible;
         ResizeShell();
     }
+    internal void SetNoticeGlyphs(string app,ChatActivation.Preview row){
+        MessageBanners.SetGlyphs(Part<TextBlock>("NoticeHeading"),Part<TextBlock>("NoticePreview"),app,row);
+    }
     internal void ClearNotice(){
         if(!ShowingNotice)return;
         openNotice=null;
         Part<Button>("Notice").Visibility=Visibility.Collapsed;
         Part<TextBlock>("NoticeHeading").Text=Part<TextBlock>("NoticePreview").Text="";
+        Part<TextBlock>("NoticeHeading").ClearValue(System.Windows.Automation.AutomationProperties.NameProperty);
+        Part<TextBlock>("NoticePreview").ClearValue(System.Windows.Automation.AutomationProperties.NameProperty);
         expanded=expanded&&IsMouseOver;
         detail.Visibility=expanded?Visibility.Visible:Visibility.Collapsed;
         compact.Visibility=expanded?Visibility.Collapsed:Visibility.Visible;

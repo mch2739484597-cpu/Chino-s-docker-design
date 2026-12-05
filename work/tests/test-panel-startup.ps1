@@ -22,7 +22,7 @@ try {
     if ($LASTEXITCODE) { throw 'Panel test compilation failed' }
     & $probe $app $hive
     if ($LASTEXITCODE) { throw 'Panel settings regression' }
-    foreach ($mode in @('ready','late','stop')) {
+    foreach ($mode in @('ready','late','stop','navigation')) {
         & $probe $app $hive $mode
         if ($LASTEXITCODE) { throw "Desktop readiness regression ($mode)" }
     }

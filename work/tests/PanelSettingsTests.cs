@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -139,6 +139,58 @@ internal static class PanelSettingsTests {
             }
         }
     }
+    static void Pump(int ms){
+        var frame=new DispatcherFrame();
+        var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(ms)};
+        timer.Tick+=(s,e)=>{timer.Stop();frame.Continue=false;};
+        timer.Start();Dispatcher.PushFrame(frame);
+    }
+    static void Navigation(Assembly a){
+        var type=a.GetType("AppShelf");var item=a.GetType("CatalogApp");
+        var shelf=(Grid)Activator.CreateInstance(type,Members,null,new object[]{true,(Func<string,ImageSource>)(p=>null),new System.Threading.SemaphoreSlim(3),null,null,null},null);
+        var host=new Window{Content=shelf,Width=640,Height=380,ShowActivated=false,ShowInTaskbar=false};
+        var scroll=(ScrollViewer)type.GetField("scroll",Members).GetValue(shelf);
+        var index=(Panel)type.GetField("letters",Members).GetValue(shelf);
+        var canvas=(Canvas)scroll.Content;
+        int revision=0;
+        Action refresh=()=>{
+            var list=(System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(item));
+            revision++;
+            foreach(var key in "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"){
+                foreach(var suffix in key=='A'&&revision%2==0?new[]{" one"," two"," extra"}:new[]{" one"," two"}){
+                    var entry=Activator.CreateInstance(item,true);
+                    item.GetField("Name").SetValue(entry,key+suffix);item.GetField("Target").SetValue(entry,key+suffix);list.Add(entry);
+                }
+            }
+            type.GetMethod("SetApps",Members).Invoke(shelf,new object[]{list});host.UpdateLayout();
+        };
+        Action<Button> click=b=>b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b));
+        try{
+            host.Show();refresh();
+            foreach(var key in "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"){
+                click(canvas.Children.OfType<StackPanel>().SelectMany(s=>s.Children.OfType<Button>()).First());
+                refresh();Pump(250);Check(index.IsVisible,"index survived refresh before opening");
+                refresh();Check(index.IsVisible,"index survived visible refresh");
+                var button=index.Children.Cast<Panel>().SelectMany(p=>p.Children.Cast<Button>()).Single(b=>Equals(b.Tag,key));
+                click(button);refresh();Pump(250);
+                var sections=(Dictionary<char,int>)type.GetField("sections",Members).GetValue(shelf);
+                Check(!index.IsVisible&&Math.Abs(scroll.VerticalOffset-sections[key]*39)<1,"jump after refresh "+key);
+                refresh();Pump(30);Check(Math.Abs(scroll.VerticalOffset-sections[key]*39)<1,"keep selected group "+key);
+            }
+            var offsets=(Dictionary<char,int>)type.GetField("sections",Members).GetValue(shelf);
+            scroll.ScrollToVerticalOffset((offsets['J']+1)*39+13);host.UpdateLayout();
+            var rows=(System.Collections.IList)type.GetField("rows",Members).GetValue(shelf);
+            int before=(int)(scroll.VerticalOffset/39);var anchor=rows[before];
+            refresh();Pump(40);int after=(int)(scroll.VerticalOffset/39);
+            Check(Math.Abs(scroll.VerticalOffset%39-13)<1&&(anchor==null?before==after:Equals(item.GetField("Target").GetValue(anchor),item.GetField("Target").GetValue(rows[after]))),"manual scroll anchor");
+            type.GetMethod("Filter",Members).Invoke(shelf,new object[]{"Z one"});refresh();Pump(40);
+            Check(scroll.VerticalOffset==0&&canvas.Children.OfType<StackPanel>().Any(c=>Equals(c.ToolTip,"Z one")),"search after refresh");
+            type.GetMethod("Filter",Members).Invoke(shelf,new object[]{"no such application"});refresh();Pump(40);
+            Check(canvas.Children.OfType<TextBlock>().Any(t=>t.Text=="没有匹配的应用"),"empty search survives refresh");
+            type.GetMethod("Filter",Members).Invoke(shelf,new object[]{""});Pump(40);
+            Check(((Dictionary<char,int>)type.GetField("sections",Members).GetValue(shelf)).Count==27,"clear search");
+        }finally{host.Close();}
+    }
     static void Notifications(Assembly a){
         var application=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(application.Dispatcher));
@@ -160,6 +212,157 @@ internal static class PanelSettingsTests {
         var compact=(Grid)layout.FindName("Compact");
         var preview=(TextBlock)layout.FindName("NoticePreview");
         try{
+            var trayType=a.GetType("TrayGlass");
+            var tray=Activator.CreateInstance(trayType,Members,null,new object[]{anchor,Colors.Black},null);
+            try{
+                trayType.GetMethod("Preview",Members).Invoke(tray,new object[]{IntPtr.Zero});
+                var trayFrame=(Border)trayType.GetField("frame",Members).GetValue(tray);
+                var window=(Window)trayType.GetField("window",Members).GetValue(tray);
+                bool started=false;
+                window.ContentRendered+=(s,e)=>{
+                    var group=trayFrame.RenderTransform as TransformGroup;
+                    started=group!=null&&((TranslateTransform)group.Children[1]).HasAnimatedProperties;
+                };
+                System.Threading.Thread.Sleep(220);
+                Pump(450);
+                bool motion=(bool)a.GetType("DockSettings").GetProperty("AnimationsEnabled",Members).GetValue(null,null);
+                Check(window.IsVisible&&trayFrame.Opacity==1&&(!motion||started),"cold tray starts animation after first render");
+            }finally{((IDisposable)tray).Dispose();}
+            var count=a.GetType("ChatUnread").GetMethod("Count",Members);
+            var parse=a.GetType("ChatUnread").GetMethod("TrayPreview",Members);
+            foreach(var label in new[]{"微信（2）\n小寒：收到，请看 A-12 😊","微信\n小寒\n收到，请看 A-12 😊","小寒：收到，请看 A-12 😊"}){
+                var row=parse.Invoke(null,new object[]{"微信",label});
+                Check(row!=null&&(string)row.GetType().GetField("Sender",Members).GetValue(row)=="小寒"&&
+                    (string)row.GetType().GetField("Body",Members).GetValue(row)=="收到，请看 A-12 😊","tray sender/body boundaries");
+            }
+            Check(parse.Invoke(null,new object[]{"QQ","QQ：2 条未读消息"})==null,"unread count does not invent a sender");
+            Check(parse.Invoke(null,new object[]{"QQ","QQ\n视频通话 00:12"})==null,"call duration does not become a message");
+            var clockType=a.GetType("PlaybackClock");
+            var clock=Activator.CreateInstance(clockType,true);
+            var update=clockType.GetMethod("Update",Members);
+            var position=clockType.GetProperty("Position",Members);
+            clockType.GetMethod("Align",Members).Invoke(clock,new object[]{44d});
+            update.Invoke(clock,new object[]{true,1d});System.Threading.Thread.Sleep(140);
+            update.Invoke(clock,new object[]{false,1d});double paused=(double)position.GetValue(clock,null);
+            System.Threading.Thread.Sleep(120);
+            Check(paused>=44.1&&paused==(double)position.GetValue(clock,null),"background advances then freezes on pause");
+            clockType.GetMethod("Reset",Members).Invoke(clock,null);
+            Check((double)position.GetValue(clock,null)==0,"track switch discards previous position");
+            var wx=a.GetType("WeChatVisualPreview");
+            var pixels=Enumerable.Repeat((byte)255,80*36*4).ToArray();
+            foreach(int y in Enumerable.Range(3,9).Concat(Enumerable.Range(22,10))){
+                int width=y<15?14:42;
+                for(int x=4;x<4+width;x++)for(int c=0;c<3;c++)pixels[(80*y+x)*4+c]=0;
+            }
+            int split=(int)wx.GetMethod("RowSplit",Members).Invoke(null,new object[]{pixels,320,0,0,80,36,1d});
+            var glyph=wx.GetMethod("Glyphs",Members);
+            var sender=(BitmapSource)glyph.Invoke(null,new object[]{pixels,320,0,0,80,split,1d});
+            var content=(BitmapSource)glyph.Invoke(null,new object[]{pixels,320,0,split,80,36,1d});
+            Check(sender.PixelWidth==14&&sender.PixelHeight==9&&content.PixelWidth==42&&content.PixelHeight==10,"visual sender and body retain distinct glyph rows");
+            foreach(string label in new[]{"微信（12）","[12] QQ","QQ：12 条新消息","微信\n有12条未读消息","WeChat: 12 unread messages"})
+                Check((int)count.Invoke(null,new object[]{label})==12,"unread count "+label);
+            foreach(string label in new[]{"语音通话 00:12","QQ音乐","微信","视频通话 (12)","联系人 (12)"})
+                Check((int)count.Invoke(null,new object[]{label})==0,"non-message counter "+label);
+            var chatItem=type.GetMethod("ChatItem",Members);
+            var detail=type.GetMethod("Detail",Members);
+            var source=message.GetField("Sources",Members);
+            Action<uint,string[]> record=(id,lines)=>{
+                var item=chatItem.Invoke(null,new object[]{"微信",lines});
+                message.GetField("Id",Members).SetValue(item,id);
+                source.SetValue(item,Enum.Parse(source.FieldType,"Windows"));
+                detail.Invoke(service,new[]{item});
+            };
+            Func<string,string[],object> popup=(app,lines)=>{
+                var item=chatItem.Invoke(null,new object[]{app,lines});
+                source.SetValue(item,Enum.Parse(source.FieldType,"Popup"));detail.Invoke(service,new[]{item});return item;
+            };
+            record(40,new[]{"微信","静音联系人","未读消息"});
+            record(41,new[]{"微信","测试联系人","稍后才出现的正文"});
+            Check(!notice.IsVisible,"silent records alone never present a banner");
+            popup("微信",new[]{"微信","测试联系人","稍后才出现的正文"});
+            var heading=(TextBlock)layout.FindName("NoticeHeading");
+            Check(heading.Text=="微信  ·  测试联系人"&&preview.Text=="稍后才出现的正文"&&
+                !heading.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any(),"WeChat uses the shared text layout");
+            var ticket=type.GetField("presentation",Members).GetValue(service);
+            record(41,new[]{"微信","测试联系人","稍后才出现的正文（完整）"});
+            Check(preview.Text=="稍后才出现的正文（完整）"&&ticket.Equals(type.GetField("presentation",Members).GetValue(service)),"late details update in place");
+            var dismiss=type.GetMethod("Dismiss",Members);
+            dismiss.Invoke(service,null);
+            record(42,new[]{"微信","测试联系人","稍后才出现的正文"});
+            Check(!notice.IsVisible,"rereading history does not repeat an unread banner");
+            popup("微信",new[]{"微信","测试联系人","稍后才出现的正文"});
+            Check(notice.IsVisible&&preview.Text=="稍后才出现的正文","distinct arrivals with identical text");
+            dismiss.Invoke(service,null);
+            Check(!notice.IsVisible,"one presentation per arrival");
+            var receipts=(System.Collections.IList)type.GetField("recentChats",Members).GetValue(service);
+            receipts.Clear();
+            Action tone=()=>{
+                var item=chatItem.Invoke(null,new object[]{"微信",new string[0]});
+                source.SetValue(item,Enum.Parse(source.FieldType,"Tone"));
+                message.GetField("Observed",Members).SetValue(item,DateTime.UtcNow);
+                detail.Invoke(service,new[]{item});
+            };
+            tone();
+            Check(notice.IsVisible&&preview.Text=="有新的提醒","sound without a native window presents the preset");
+            var toneTicket=type.GetField("presentation",Members).GetValue(service);
+            popup("微信",new[]{"微信","普通联系人","晚到的正文"});
+            Check(preview.Text=="晚到的正文"&&toneTicket.Equals(type.GetField("presentation",Members).GetValue(service)),"late native preview enriches the same sound banner");
+            dismiss.Invoke(service,null);
+            popup("微信",new[]{"微信","普通联系人","晚到的正文"});tone();
+            dismiss.Invoke(service,null);
+            Check(!notice.IsVisible&&receipts.Count==2,"two arrivals pair in either order, once each");
+            var rowType=a.GetType("ChatActivation+Preview");
+            var rows=(System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(rowType));
+            Func<string,bool,bool,object> chatRow=(who,muted,numbered)=>{
+                var row=Activator.CreateInstance(rowType,true);
+                rowType.GetField("Sender",Members).SetValue(row,who);rowType.GetField("Body",Members).SetValue(row,"摘要");
+                rowType.GetField("ThisMinute",Members).SetValue(row,true);rowType.GetField("NumberedBadge",Members).SetValue(row,numbered);
+                rowType.GetField("Muted",Members).SetValue(row,muted);rows.Add(row);return row;
+            };
+            chatRow("免打扰群",true,true);chatRow("红点群",false,false);
+            var eligible=chatRow("普通联系人",false,true);
+            var select=type.GetMethod("TonePreview",Members);
+            var seenKeys=new HashSet<string>();
+            Check(Object.ReferenceEquals(eligible,select.Invoke(null,new object[]{rows,seenKeys})),"muted or dot-only rows cannot supply a sender");
+            seenKeys.Add((string)rowType.GetProperty("Key",Members).GetValue(eligible,null));
+            Check(select.Invoke(null,new object[]{rows,seenKeys})==null,"old unread details are never recycled");
+            Check(select.Invoke(null,new object[]{rows,null})==null,"startup has no evidence tying old rows to the tone");
+            rows.Clear();receipts.Clear();
+            var traySummary=chatRow("托盘联系人",false,false);
+            rowType.GetField("FromTray",Members).SetValue(traySummary,true);
+            rowType.GetField("ThisMinute",Members).SetValue(traySummary,false);
+            Check(Object.ReferenceEquals(traySummary,select.Invoke(null,new object[]{rows,seenKeys})),"tray tooltip survives a hidden main window");
+            rows.Clear();
+            var imageRow=chatRow("联系人",false,false);
+            rowType.GetField("ThisMinute",Members).SetValue(imageRow,false);
+            rowType.GetField("Body",Members).SetValue(imageRow,"消息预览");
+            rowType.GetField("SenderGlyphs",Members).SetValue(imageRow,sender);
+            rowType.GetField("BodyGlyphs",Members).SetValue(imageRow,content);
+            Check(select.Invoke(null,new object[]{rows,new HashSet<string>()})==null,"ambiguous badge alone stays silent");
+            var fromArrival=type.GetMethod("ArrivalPreview",Members);
+            Check(Object.ReferenceEquals(imageRow,fromArrival.Invoke(null,new object[]{rows,new HashSet<string>()})),"confirmed arrival identifies one changed glyph-only row");
+            var secondRow=chatRow("另一会话",true,false);
+            Check(fromArrival.Invoke(null,new object[]{rows,new HashSet<string>()})==null,"two changed rows cannot be attributed from sound");
+            rows.Remove(secondRow);
+            foreach(bool corner in new[]{false,true}){
+                type.GetMethod("SetIsland",Members).Invoke(service,new object[]{corner?null:island});
+                type.GetField("toneBaseline",Members).SetValue(service,new HashSet<string>());
+                var completion=Activator.CreateInstance(typeof(System.Threading.Tasks.TaskCompletionSource<>).MakeGenericType(rows.GetType()));
+                type.GetField("weChatScan",Members).SetValue(service,completion.GetType().GetProperty("Task").GetValue(completion,null));
+                type.GetMethod("WeChatTone",Members).Invoke(service,new object[]{DateTime.UtcNow});
+                Pump(720);
+                completion.GetType().GetMethod("SetResult").Invoke(completion,new object[]{rows});
+                bool rendered=false;
+                for(int attempt=0;attempt<25&&!rendered;attempt++){
+                    Pump(80);
+                    var window=type.GetField("visible",Members).GetValue(service) as Window;
+                    var blocks=corner?(window==null?Enumerable.Empty<TextBlock>():Children(window).OfType<TextBlock>()):new[]{heading,preview};
+                    rendered=blocks.Count(b=>b.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any())==2;
+                }
+                Check(rendered,"late visual-only preview preserves separate sender/body on "+(corner?"corner":"island"));
+                dismiss.Invoke(service,null);receipts.Clear();
+            }
+            type.GetMethod("SetIsland",Members).Invoke(service,new object[]{island});
             deliver("第一条","测试正文一");deliver("第二条","测试正文二");
             Check(notice.IsVisible&&preview.Text=="测试正文一"&&!compact.IsVisible,"first island notice");
             notice.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,notice));
@@ -170,6 +373,11 @@ internal static class PanelSettingsTests {
             Check(notice.IsVisible&&preview.Text=="测试正文二"&&type.GetField("visible",Members).GetValue(service)==null,"reroute to island");
             type.GetMethod("SetDetails",Members).Invoke(service,new object[]{false});
             Check(!notice.IsVisible&&preview.Text=="","clear old preview");
+            record(43,new[]{"微信","静音联系人","私人内容"});
+            Check(!notice.IsVisible,"private mode respects silent messages");
+            popup("QQ",new[]{"QQ","测试联系人","测试正文"});
+            Check(notice.IsVisible&&preview.Text=="有新的提醒","private popup redacts details");
+            type.GetMethod("Dismiss",Members).Invoke(service,null);
             deliver("保密标题","保密正文");
             Check(preview.Text=="有新的提醒"&&((TextBlock)layout.FindName("NoticeHeading")).Text=="测试应用","private preview");
             var frame=new DispatcherFrame();var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
@@ -196,7 +404,8 @@ internal static class PanelSettingsTests {
     [STAThread] static int Main(string[] args){
         try{
             var app=Assembly.LoadFrom(Path.GetFullPath(args[0]));
-            if(args.Length==3&&args[2]=="notifications")Notifications(app);
+            if(args.Length==3&&args[2]=="navigation")Navigation(app);
+            else if(args.Length==3&&args[2]=="notifications")Notifications(app);
             else if(args.Length==3)LogonWait(app,args[2]);
             else PrivateRegistry(args[1],()=>{Preferences(app);Material(app);});
             Console.WriteLine("PASS "+(args.Length==3?args[2]:"preferences, notification selector, panel material and blur")+" ("+IntPtr.Size*8+" bit)");

@@ -50,28 +50,71 @@ internal sealed class AppShelf : Grid {
         Unloaded+=(s,e)=>{if(actions!=null)actions.IsOpen=false;visible.Clear();canvas.Children.Clear();};
         SizeChanged+=(s,e)=>LayoutPage();scroll.ScrollChanged+=(s,e)=>LayoutPage();Filter("");
     }
-    internal void SetApps(List<CatalogApp> apps){all=apps;ready=true;Filter(query);}
+    List<CatalogApp> pendingCatalog;
+    bool waitingForRelease;
+    string indexKeys;
+    internal void SetApps(List<CatalogApp> apps){
+        if(MenuOpen){pendingCatalog=apps;return;}
+        if(IsMouseOver&&Mouse.LeftButton==MouseButtonState.Pressed){
+            pendingCatalog=apps;
+            if(!waitingForRelease)RefreshAfterRelease();
+            return;
+        }
+        pendingCatalog=null;
+        if(ready&&all.Count==apps.Count&&all.Zip(apps,(a,b)=>a.Name==b.Name&&a.Target==b.Target).All(equal=>equal))return;
+        // Keep the row at the top in place when AppsFolder finishes after the shortcut scan.
+        double offset=scroll.VerticalOffset;
+        int top=(int)(offset/RowHeight);
+        char group='\0';
+        CatalogApp anchor=null;
+        if(indexed&&top<rows.Count){
+            anchor=rows[top];group=anchor==null?headers[top]:Initial(anchor.Name);
+        }
+        all=apps;ready=true;Rebuild();
+        if(indexed&&sections.ContainsKey(group)){
+            int row=anchor==null?-1:rows.FindIndex(a=>a!=null&&String.Equals(a.Target,anchor.Target,StringComparison.OrdinalIgnoreCase));
+            offset=(row<0?sections[group]:row)*RowHeight+offset%RowHeight;
+        }
+        scroll.ScrollToVerticalOffset(offset);
+    }
+    async void RefreshAfterRelease(){
+        waitingForRelease=true;
+        try{
+            while(IsLoaded&&Mouse.LeftButton==MouseButtonState.Pressed)await Task.Delay(60);
+            if(IsLoaded&&pendingCatalog!=null)SetApps(pendingCatalog);
+        }finally{waitingForRelease=false;}
+    }
     internal void OpenFirst(){if(matches.Count>0)launch(matches[0]);}
     internal void Filter(string text){
-        query=text;matches=all.Where(a=>a.Name.IndexOf(text,StringComparison.CurrentCultureIgnoreCase)>=0).ToList();
+        query=text;
         transition++;ResetZoom();letters.Visibility=Visibility.Hidden;scroll.Visibility=Visibility.Visible;
-        canvas.Children.Clear();visible.Clear();scroll.ScrollToTop();
+        Rebuild();scroll.ScrollToTop();
+    }
+    void Rebuild(){
+        matches=all.Where(a=>a.Name.IndexOf(query,StringComparison.CurrentCultureIgnoreCase)>=0).ToList();
+        canvas.Children.Clear();visible.Clear();
         if(indexed){
-            sections.Clear();headers.Clear();rows.Clear();letters.Children.Clear();
+            sections.Clear();headers.Clear();rows.Clear();
             foreach(var group in matches.GroupBy(a=>Initial(a.Name)).OrderBy(g=>g.Key)){
                 sections.Add(group.Key,rows.Count);headers.Add(rows.Count,group.Key);rows.Add(null);
                 rows.AddRange(group.OrderBy(a=>a.Name,StringComparer.Create(System.Globalization.CultureInfo.GetCultureInfo("zh-CN"),true)));
             }
             string keys=(sections.ContainsKey('#')?"#":"")+"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-            int next=0;
-            for(int i=0;i<letters.Rows;i++){
-                int count=keys.Length/letters.Rows+(i<keys.Length%letters.Rows?1:0);
-                var line=new UniformGrid{Rows=1,Columns=count};letters.Children.Add(line);
-                for(int j=0;j<count;j++){
-                    char letter=keys[next++];var tile=QuickControls.ActionButton(letter.ToString(),()=>SwitchIndex(false,letter));
-                    tile.FontSize=18;tile.HorizontalContentAlignment=HorizontalAlignment.Center;
-                    tile.IsEnabled=sections.ContainsKey(letter);tile.Opacity=tile.IsEnabled?1:.38;line.Children.Add(tile);
+            if(keys!=indexKeys){
+                indexKeys=keys;letters.Children.Clear();
+                int next=0;
+                for(int i=0;i<letters.Rows;i++){
+                    int count=keys.Length/letters.Rows+(i<keys.Length%letters.Rows?1:0);
+                    var line=new UniformGrid{Rows=1,Columns=count};letters.Children.Add(line);
+                    for(int j=0;j<count;j++){
+                        char letter=keys[next++];var tile=QuickControls.ActionButton(letter.ToString(),()=>SwitchIndex(false,letter));
+                        tile.FontSize=18;tile.HorizontalContentAlignment=HorizontalAlignment.Center;
+                        tile.Tag=letter;line.Children.Add(tile);
+                    }
                 }
+            }
+            foreach(var tile in letters.Children.Cast<UniformGrid>().SelectMany(line=>line.Children.Cast<Button>())){
+                tile.IsEnabled=sections.ContainsKey((char)tile.Tag);tile.Opacity=tile.IsEnabled?1:.38;
             }
         }
         if(matches.Count==0){message.Text=ready?"没有匹配的应用":"正在读取应用…";canvas.Children.Add(message);}
@@ -102,7 +145,8 @@ internal sealed class AppShelf : Grid {
             if(id!=transition)return;
             scroll.Visibility=show?Visibility.Hidden:Visibility.Visible;
             letters.Visibility=show?Visibility.Visible:Visibility.Hidden;
-            if(!show)scroll.ScrollToVerticalOffset(sections[letter]*RowHeight);
+            int row;
+            if(!show&&sections.TryGetValue(letter,out row)){scroll.ScrollToVerticalOffset(row*RowHeight);scroll.UpdateLayout();}
             Zoom(show?1.07:.78,1,0,1,180,null);
         });
     }
@@ -132,7 +176,10 @@ internal sealed class AppShelf : Grid {
                     cell.Children.Add(new TextBlock{Text=app.Name,FontSize=indexed?14:12,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis});
                     var normal=Brushes.Transparent;
                     cell.MouseEnter+=(s,e)=>cell.SetResourceReference(Panel.BackgroundProperty,"PanelHover");cell.MouseLeave+=(s,e)=>cell.Background=normal;
-                    cell.MouseLeftButtonUp+=(s,e)=>launch(app);
+                    bool pressedHere=false;
+                    cell.MouseLeftButtonDown+=(s,e)=>pressedHere=true;
+                    cell.MouseLeave+=(s,e)=>pressedHere=false;
+                    cell.MouseLeftButtonUp+=(s,e)=>{if(pressedHere){pressedHere=false;launch(app);}};
                     cell.ContextMenu=AppMenu(app);
                     Fill(i,cell,pic,app.Target);
                 }
@@ -173,7 +220,9 @@ internal sealed class AppShelf : Grid {
                 });
             }catch(TaskCanceledException){} // Dispatcher shutdown.
         };
-        menu.Closed+=(s,e)=>{if(actions==menu){actions=null;menuRequest++;}};
+        menu.Closed+=(s,e)=>{if(actions==menu){actions=null;menuRequest++;
+            if(pendingCatalog!=null){var next=pendingCatalog;pendingCatalog=null;SetApps(next);}
+        }};
         return menu;
     }
     MenuItem CatalogItem(CatalogApp app,string title,string glyph){

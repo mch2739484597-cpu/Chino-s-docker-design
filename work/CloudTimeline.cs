@@ -14,7 +14,8 @@ using System.Threading.Tasks;
 internal sealed class CloudTimeline {
     [DataContract]sealed class Playlist{[DataMember]public Entry[] list{get;set;}}
     [DataContract]sealed class Entry{[DataMember]public Track track{get;set;}}
-    [DataContract]sealed class Track{[DataMember]public string name{get;set;}[DataMember]public int duration{get;set;}[DataMember]public Artist[] artists{get;set;}}
+    [DataContract]sealed class Track{[DataMember]public string name{get;set;}[DataMember]public int duration{get;set;}[DataMember]public Artist[] artists{get;set;}[DataMember]public Album album{get;set;}}
+    [DataContract]sealed class Album{[DataMember]public string picUrl{get;set;}}
     [DataContract]sealed class Artist{[DataMember]public string name{get;set;}}
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string cls,string title);
     [DllImport("user32.dll")]static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
@@ -27,16 +28,26 @@ internal sealed class CloudTimeline {
     string title,artist;
     DateTime fileDate;
     double duration;
-    internal sealed class State{public double Duration;public double? Fraction;}
+    Uri artwork;
+    internal sealed class State{public double Duration;public double? Fraction;public Uri Artwork;}
     double Duration(string song,string performer){
         string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"NetEase\CloudMusic\webdata\file\playingList");
         var file=new FileInfo(path);if(!file.Exists||file.Length>24*1024*1024)return 0;
         if(song==title&&performer==artist&&file.LastWriteTimeUtc==fileDate)return duration;
         using(var stream=file.Open(FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
             var list=(Playlist)new DataContractJsonSerializer(typeof(Playlist)).ReadObject(stream);
-            double found=0;foreach(var e in list.list){var t=e.track;if(t==null||!String.Equals(t.name,song,StringComparison.OrdinalIgnoreCase))continue;
-                found=t.duration/1000.0;if(t.artists!=null&&Array.Exists(t.artists,a=>a!=null&&!String.IsNullOrEmpty(a.name)&&performer.IndexOf(a.name,StringComparison.OrdinalIgnoreCase)>=0))break;}
-            title=song;artist=performer;duration=found;fileDate=file.LastWriteTimeUtc;return found;
+            Track match=null;int count=0;
+            foreach(var e in list.list){var t=e.track;if(t==null||!String.Equals(t.name,song,StringComparison.OrdinalIgnoreCase))continue;
+                count++;match=t;
+                if(t.artists!=null&&Array.Exists(t.artists,a=>a!=null&&!String.IsNullOrEmpty(a.name)&&(performer??"").IndexOf(a.name,StringComparison.OrdinalIgnoreCase)>=0)){count=1;break;}
+            }
+            title=song;artist=performer;fileDate=file.LastWriteTimeUtc;artwork=null;
+            if(count!=1)return duration=0;
+            Uri url;
+            if(match.album!=null&&Uri.TryCreate(match.album.picUrl,UriKind.Absolute,out url)&&
+                (url.Scheme=="http"||url.Scheme=="https")&&url.Host.EndsWith(".music.126.net",StringComparison.OrdinalIgnoreCase))
+                artwork=new UriBuilder("https",url.Host){Path=url.AbsolutePath,Query="param=160y160"}.Uri;
+            return duration=match.duration/1000.0;
         }
     }
     static bool Rail(Bitmap b,out int y,out double fraction){
@@ -84,7 +95,7 @@ internal sealed class CloudTimeline {
     State Read(string song,string performer,double? seek){
         double length=Duration(song,performer);
         if(length<=0)return null;
-        var state=new State{Duration=length};
+        var state=new State{Duration=length,Artwork=artwork};
         // NetEase stops painting its Chromium view in the tray. The playlist can
         // still supply the duration without changing the player's window state.
         var h=VisiblePlayer();

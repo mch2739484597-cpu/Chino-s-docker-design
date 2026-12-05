@@ -23,7 +23,7 @@ internal static class ChatActivation {
     }
     internal static IntPtr WeChatMain(){
         var ids=Processes("微信");
-        IntPtr best=IntPtr.Zero;int bestScore=0;
+        IntPtr best=IntPtr.Zero;int bestScore=-1;
         if(ids.Count!=0)Desktop.EnumWindows((h,p)=>{
             int pid;Desktop.GetWindowThreadProcessId(h,out pid);
             if(!ids.Contains(pid)||!WeChatVisualPreview.ClientWindow(h))return true;
@@ -34,6 +34,29 @@ internal static class ChatActivation {
             int score=(large?2:0)+(shown?1:0);
             if(score>bestScore){bestScore=score;best=h;}
             return true;
+        },IntPtr.Zero);
+        return best;
+    }
+    // Call windows can be owned by the chat window. Their minimized rectangle
+    // is not representative of the original window size.
+    internal static bool CallSurface(IntPtr h){
+        var cls=new StringBuilder(160);Desktop.GetClassName(h,cls,cls.Capacity);
+        if(Regex.IsMatch(cls.ToString(),@"(?:Voip|AudioCall|VideoCall|AVChat|AudioVideo)(?:Wnd|Window|View|Frame)|(?:Voip|AVChat)Main",RegexOptions.IgnoreCase))return true;
+        var title=new StringBuilder(256);Desktop.GetWindowText(h,title,title.Capacity);
+        return Regex.IsMatch(title.ToString().Trim(),
+            @"^(?:(?:微信|腾讯QQ|QQ|WeChat|Weixin)\s*[-·:]?\s*)?(?:(?:(?:正在)?[与和].{1,60}?)(?:进行|的)?\s*)?(?:(?:语音|视频)(?:通话|聊天)|通话中|(?:voice|audio|video) call)(?:中|\s*[-·:：|(（].*|\s+with .+|\s+\d{1,2}:\d{2})?$",
+            RegexOptions.IgnoreCase);
+    }
+    internal static IntPtr CallWindow(string app){
+        var owners=Processes(app);IntPtr best=IntPtr.Zero;int bestScore=0;
+        if(owners.Count!=0)Desktop.EnumWindows((h,p)=>{
+            int pid;Desktop.GetWindowThreadProcessId(h,out pid);
+            if(!owners.Contains(pid)||!Desktop.IsWindowVisible(h)&&!Desktop.IsIconic(h)||
+                (Desktop.GetWindowLong(h,-20)&0x08000000)!=0||!CallSurface(h))return true;
+            int cloaked;if(Desktop.DwmGetWindowAttribute(h,14,out cloaked,4)==0&&cloaked!=0)return true;
+            int score=Desktop.IsIconic(h)?3:(Desktop.GetWindowLong(h,-20)&0x80)==0?2:1;
+            if(score>bestScore){best=h;bestScore=score;}
+            return score<3;
         },IntPtr.Zero);
         return best;
     }
@@ -117,7 +140,11 @@ internal static class ChatActivation {
         },IntPtr.Zero);return found;
     }
     internal sealed class Preview {
-        internal string Sender,Body;internal AutomationElement Row;
+        internal string Sender,Body;internal AutomationElement Row;internal bool ThisMinute;
+        internal string VisualKey;
+        internal bool NumberedBadge,Muted,FromTray;
+        internal string Key {get{return (FromTray?"tray:":"row:")+(VisualKey??Sender+"\n"+Body);}}
+        internal System.Windows.Media.Imaging.BitmapSource SenderGlyphs,BodyGlyphs;
     }
     // Only inspect the client's exposed conversation list, including a tray-resident
     // main window. Keep a short in-memory baseline so an old unread is never replayed.
@@ -133,9 +160,15 @@ internal static class ChatActivation {
         Desktop.EnumWindows((h,unused)=>{
             int pid;Desktop.GetWindowThreadProcessId(h,out pid);
             if(!ids.Contains(pid))return true;
-            bool wx=app=="微信"&&WeChatVisualPreview.ClientWindow(h),windowList=false;
-            if(!Desktop.IsWindowVisible(h)&&!(visual&&wx))return true;
-            Desktop.Rect bounds;if(!Desktop.GetWindowRect(h,out bounds)||(!wx&&(bounds.Right-bounds.Left<220||bounds.Bottom-bounds.Top<180)))return true;
+            bool wx=app=="微信"&&(WeChatVisualPreview.ClientWindow(h)||visual&&WeChatVisualPreview.TraySurface(h)),windowList=false;
+            var caption=new StringBuilder(128);
+            bool qqMain=false;
+            if(app=="QQ"&&Desktop.GetWindow(h,4)==IntPtr.Zero){
+                Desktop.GetWindowText(h,caption,caption.Capacity);
+                qqMain=Regex.IsMatch(caption.ToString(),@"^(?:腾讯\s*)?QQ(?:NT)?(?:\s*[（(]\d+\+?[）)])?$",RegexOptions.IgnoreCase);
+            }
+            if(!Desktop.IsWindowVisible(h)&&!(visual&&(wx||qqMain)))return true;
+            Desktop.Rect bounds;if(!Desktop.GetWindowRect(h,out bounds)||(!wx&&!qqMain&&(bounds.Right-bounds.Left<220||bounds.Bottom-bounds.Top<180)))return true;
             try{
                 var root=AutomationElement.FromHandle(h);
                 var lists=root.FindAll(TreeScope.Descendants,new OrCondition(
@@ -156,15 +189,26 @@ internal static class ChatActivation {
                         var parts=row.FindAll(TreeScope.Descendants,Condition.TrueCondition).Cast<AutomationElement>().ToArray();
                         if(unreadOnly&&!parts.Any(x=>(x.Current.ClassName??"").Contains("badge")||Regex.IsMatch(x.Current.Name??"", @"\d+\+?\s*(?:条未读|条新消息)"))&&
                             !Regex.IsMatch(row.Current.Name??"", @"\d+\+?\s*(?:条未读|条新消息)"))continue;
-                        var lines=parts.Where(x=>x.Current.ControlType==ControlType.Text).Select(x=>x.Current.Name).ToArray();
+                        var lines=parts.Where(x=>x.Current.ControlType==ControlType.Text&&(x.Current.ClassName??"").IndexOf("badge",StringComparison.OrdinalIgnoreCase)<0)
+                            .OrderBy(x=>x.Current.BoundingRectangle.Top).ThenBy(x=>x.Current.BoundingRectangle.Left)
+                            .Select(x=>x.Current.Name).Where(n=>!String.IsNullOrWhiteSpace(n)).ToArray();
                         if(lines.Length<2)lines=(row.Current.Name??"").Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
-                        lines=lines.Select(n=>n.Trim()).Where(n=>n.Length>0&&!Regex.IsMatch(n,@"^(?:\d{1,2}:\d{2}|昨天|星期.|\d{1,4}\+?|\d+条未读消息)$")).ToArray();
+                        bool current=lines.Any(n=>n.Trim()==DateTime.Now.ToString("HH:mm")||n.Trim()==DateTime.Now.ToString("H:mm"));
+                        lines=lines.Select(n=>n.Trim()).Where(n=>n.Length>0&&!Regex.IsMatch(n,@"^(?:\d{1,2}:\d{2}|昨天|星期.|\d+条未读消息)$")).ToArray();
                         if(lines.Length<2)continue;
-                        results.Add(new Preview{Sender=lines[0],Body=String.Join(" ",lines.Skip(1)),Row=row});
+                        string id=row.Current.AutomationId??"";
+                        int senderIndex=id.StartsWith("session_item_",StringComparison.Ordinal)?Array.IndexOf(lines,id.Substring(13)):-1;
+                        if(senderIndex<0)senderIndex=0;
+                        bool numbered=parts.Any(x=>(x.Current.ClassName??"").IndexOf("badge",StringComparison.OrdinalIgnoreCase)>=0&&
+                            Regex.IsMatch((x.Current.Name??"").Trim(),@"^\d+\+?$"))||Regex.IsMatch(row.Current.Name??"",@"\d+\+?\s*条(?:未读|新消息)");
+                        bool muted=parts.Any(x=>Regex.IsMatch(x.Current.ClassName??"", "mute|do.?not.?disturb",RegexOptions.IgnoreCase)||
+                            Regex.IsMatch((x.Current.Name??"").Trim(),@"^(?:消息免打扰|免打扰|已静音|muted|do not disturb)$",RegexOptions.IgnoreCase));
+                        results.Add(new Preview{Sender=lines[senderIndex],Body=String.Join(" ",lines.Where((n,i)=>i!=senderIndex)),Row=row,
+                            ThisMinute=current,NumberedBadge=numbered,Muted=muted});
                     }
                 }
             }catch(ElementNotAvailableException){}catch(COMException){}catch(InvalidOperationException){}
-            if(wx&&visual&&!windowList){
+            if(wx&&visual&&(!windowList||results.Count==0)){
                 try{
                     bool readable;
                     results.AddRange(WeChatVisualPreview.Read(h,out readable));
@@ -243,10 +287,21 @@ internal static class ChatActivation {
         }
         return await Task.Run(async ()=>{
             var ids=Processes(app);if(ids.Count==0)return Result.Absent;
-            var h=MainWindow(ids,app,true);
-            if(h!=IntPtr.Zero){
+            var h=WeChatMain();
+            if(h!=IntPtr.Zero&&Desktop.IsWindowVisible(h)){
                 if(Desktop.IsIconic(h))Desktop.ShowWindowAsync(h,9);
                 Desktop.SetForegroundWindow(h);return Result.Opened;
+            }
+            string handler=Dock.AssociatedExecutable("weixin");
+            if(IsWeChatTarget(handler,null)&&ids.Any(pid=>String.Equals(handler,WindowIdentity.Executable(IntPtr.Zero,pid),StringComparison.OrdinalIgnoreCase))&&WakeWeChat(handler)){
+                for(int i=0;i<40;i++){
+                    await Task.Delay(75);
+                    h=WeChatMain();
+                    if(h!=IntPtr.Zero&&Desktop.IsWindowVisible(h)){
+                        if(Desktop.IsIconic(h))Desktop.ShowWindowAsync(h,9);
+                        Desktop.SetForegroundWindow(h);return Result.Opened;
+                    }
+                }
             }
             bool openedTray=false;
             try{

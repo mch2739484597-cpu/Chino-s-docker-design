@@ -13,7 +13,9 @@ version = re.search(r"^AppVersion=(.+)$", (work / "LumaDock.iss").read_text(enco
 target = out / f"Chino Docker design-{version}-GitHub-source.zip"
 descriptor = json.loads((root / "updates/release.json").read_text(encoding="utf-8"))
 windows = out / f"Chino Docker design-{version}-Windows.zip"
-if descriptor["tag_name"] != f"v{version}":
+binary_version = re.search(r"^VersionInfoVersion=(.+)$", (work / "LumaDock.iss").read_text(encoding="utf-8-sig"), re.M)[1].strip()
+tag_version = version if binary_version == version + ".0" else binary_version
+if descriptor["tag_name"] != f"v{tag_version}":
     raise ValueError("Build the matching Windows ZIP with work/package-release.ps1 first")
 if windows.exists():
     asset, = descriptor["assets"]

@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.2.6.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.2.9.1")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -261,6 +261,7 @@ internal sealed partial class Dock : Window {
         string shellId=TaskbarList.ShellId(args);
         bool qq=(String.IsNullOrEmpty(args)||shellId!=null)&&ChatActivation.IsQqTarget(PinExecutable(path),shellId);
         bool wx=(String.IsNullOrEmpty(args)||shellId!=null)&&ChatActivation.IsWeChatTarget(PinExecutable(shellId==null?path:args),shellId);
+        if(!accountLogin&&(wx||qq)&&ReturnToCall(wx?"微信":"QQ"))return;
         if(wx&&!accountLogin){
             if(openingWeChat)return;
             var chat=ChatActivation.WeChatMain();
@@ -636,7 +637,7 @@ internal sealed partial class Dock : Window {
     }
     [DllImport("shlwapi.dll",CharSet=CharSet.Unicode)]
     static extern int AssocQueryString(uint flags,int type,string scheme,string verb,StringBuilder buffer,ref uint length);
-    static string AssociatedExecutable(string association){return AssociatedValue(association,2);}
+    internal static string AssociatedExecutable(string association){return AssociatedValue(association,2);}
     static string AssociatedValue(string association,int kind){
         if(String.IsNullOrWhiteSpace(association))return null;
         uint length=2048;var buf=new StringBuilder((int)length);
@@ -700,6 +701,17 @@ internal sealed partial class Dock : Window {
         var popup=GetLastActivePopup(h);
         if(!IsWindowEnabled(h)&&popup!=IntPtr.Zero&&Desktop.IsWindowVisible(popup))h=popup;
         if(!Desktop.SetForegroundWindow(h))SwitchToThisWindow(h,true);
+    }
+    bool ReturnToCall(string app){
+        var hidden=hiddenMinimized.Values.FirstOrDefault(w=>!Desktop.IsWindowVisible(w.Handle)&&IsLive(w)&&
+            (app=="QQ"?ChatActivation.IsQqTarget(w.Path,w.AppId):ChatActivation.IsWeChatTarget(w.Path,w.AppId))&&ChatActivation.CallSurface(w.Handle));
+        var call=hidden!=null?hidden.Handle:ChatActivation.CallWindow(app);
+        if(call==IntPtr.Zero)return false;
+        EndLaunch(opening);
+        if(hoverPreview!=null)hoverPreview.Dismiss();
+        if(windowEvents!=null)windowEvents.PrepareCallRestore(call);
+        RestoreAndRaise(call,++selection);
+        return true;
     }
     async void FocusWindow(IntPtr h,System.Drawing.Point? origin=null) {
         int request=++selection;
@@ -1262,6 +1274,9 @@ internal sealed partial class Dock : Window {
              Math.Abs(cursor.Y-pressedAt.Y)>SystemParameters.MinimumVerticalDragDistance))return;
         if(status!=null)status.Dismiss();
         if(item.Title!="启动台"&&!item.Title.StartsWith("开始 ·"))CloseLauncher();
+        bool qq=ChatActivation.IsQqTarget(item.AppPath??item.Path,item.AppId);
+        bool wx=ChatActivation.IsWeChatTarget(item.AppPath??item.Path,item.AppId);
+        if((qq||wx)&&ReturnToCall(wx?"微信":"QQ"))return;
         if(opening!=null){
             if(Same(opening.Key,item.LaunchPath))return;
             selection++;EndLaunch(opening);
@@ -1273,7 +1288,7 @@ internal sealed partial class Dock : Window {
         if(live&&(front==item.Handle||GetAncestor(front,3)==item.Handle)&&!Desktop.IsIconic(item.Handle)){
             selection++;
             MinimizeFromDock(item.Handle);
-        }else if(ChatActivation.IsQqTarget(item.AppPath??item.Path,item.AppId)||ChatActivation.IsWeChatTarget(item.AppPath??item.Path,item.AppId))Launch(item.LaunchPath??item.Path,"",origin);
+        }else if((qq||wx)&&(!live||item.LaunchPath!=null))Launch(item.LaunchPath??item.Path,"",origin);
         else if(item.LaunchPath!=null&&!live)Launch(item.LaunchPath,"",origin);
         else if(live&&item.LaunchPath!=null&&Desktop.IsIconic(item.Handle)&&WindowIdentity.AcceptsWindowCommands(item.Handle))
             RestorePinned(item,origin);

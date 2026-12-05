@@ -260,6 +260,11 @@ internal sealed class WindowEvents : IDisposable {
             handoff();
         }
     }
+    internal void PrepareCallRestore(IntPtr h){
+        DropWaiting(h);
+        if(playingMinimize!=null&&playingMinimize.Window==h)StopEffect(false);
+        Cancel();RunMinimizes();
+    }
     internal void Restore(IntPtr h,Action activate){
         DropWaiting(h);
         if(effect!=null && effect.Window==h && Desktop.IsIconic(h)){
