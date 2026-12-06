@@ -1,12 +1,12 @@
 {
-  "tag_name": "v2.2.8",
+  "tag_name": "v2.3.0",
   "draft": false,
   "prerelease": false,
   "assets": [
     {
-      "name": "Chino.Docker.design-2.2.8-Windows.zip",
-      "size": 5090377,
-      "digest": "sha256:c284d55f8db2286e48e959823d1bc9cf7de99589d3f4c3e763bc85e392f03ebc"
+      "name": "Chino.Docker.design-2.3.0-Windows.zip",
+      "size": 5218117,
+      "digest": "sha256:d11c27624bfaa0b80be43f91404812bd86c62a136402bc24b5ffd0ac7d943cce"
     }
   ]
 }
