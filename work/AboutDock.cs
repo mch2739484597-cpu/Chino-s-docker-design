@@ -11,7 +11,7 @@ internal static class AboutDock {
             Width=Math.Min(620,SystemParameters.WorkArea.Width),Height=Math.Min(510,SystemParameters.WorkArea.Height),FontFamily=owner.FontFamily};
         var panel=new DockPanel{Margin=new Thickness(18)};
         var header=new StackPanel();
-        header.Children.Add(new TextBlock{Text="Chino Docker design  "+RunLog.Version,FontSize=20,FontWeight=FontWeights.SemiBold});
+        header.Children.Add(new TextBlock{Text="Chino Docker design  "+new Version(RunLog.Version).ToString(3),FontSize=20,FontWeight=FontWeights.SemiBold});
         header.Children.Add(new TextBlock{Text="© 2026 猫猫占领智乃　·　项目许可证 MIT",Margin=new Thickness(0,4,0,12)});
         var files=asm.GetManifestResourceNames().Where(n=>n.StartsWith("legal.")).Select(n=>n.Substring(6))
             .OrderBy(n=>n=="LICENSE"?0:n=="THIRD-PARTY-NOTICES.md"?1:2).ThenBy(n=>n).ToArray();

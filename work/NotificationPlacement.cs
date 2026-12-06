@@ -21,7 +21,10 @@ internal sealed class NotificationPlacement : IDisposable {
     readonly DispatcherTimer timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(90)};
     readonly IntPtr bar;
     bool privateMode;
-    bool islandMode;
+    bool islandMode,tabletMode;
+    internal void SetTablet(bool enabled){
+        if(tabletMode!=enabled){tabletMode=enabled;Arrange();}
+    }
     internal void SetIsland(bool value){
         if(islandMode==value)return;
         islandMode=value;
@@ -145,7 +148,8 @@ internal sealed class NotificationPlacement : IDisposable {
                 y+=gap;
             }
             int height=r.Bottom-r.Top;
-            int x=area.Right-(r.Right-r.Left)-gap;
+            int width=r.Right-r.Left;
+            int x=tabletMode&&screen.Primary?area.Left+(area.Width-width)/2:area.Right-width-gap;
             y=Math.Max(area.Top,Math.Min(y,area.Bottom-height));
             var dest=new Point(x,y);
             if((r.Left!=x||r.Top!=y)&&!SetWindowPos(c.Window,IntPtr.Zero,x,y,0,0,MoveOnly)){cards.Remove(c);continue;}

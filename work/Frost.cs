@@ -23,10 +23,10 @@ internal static class Frost {
             var duration=TimeSpan.FromMilliseconds(down?265:420);
             var ease=new CubicEase{EasingMode=EasingMode.EaseOut};
             double initial=down?.975:.948;
-            zoom.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(initial,1,duration){EasingFunction=ease});
-            zoom.BeginAnimation(ScaleTransform.ScaleYProperty,new DoubleAnimation(initial,1,duration){EasingFunction=ease});
-            shift.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(down?-10:22,0,duration){EasingFunction=ease});
-            frame.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(0,1,duration){EasingFunction=new QuadraticEase{EasingMode=EasingMode.EaseOut}});
+            zoom.AnimateAtDisplayRate(ScaleTransform.ScaleXProperty,new DoubleAnimation(initial,1,duration){EasingFunction=ease});
+            zoom.AnimateAtDisplayRate(ScaleTransform.ScaleYProperty,new DoubleAnimation(initial,1,duration){EasingFunction=ease});
+            shift.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(down?-10:22,0,duration){EasingFunction=ease});
+            frame.AnimateAtDisplayRate(UIElement.OpacityProperty,new DoubleAnimation(0,1,duration){EasingFunction=new QuadraticEase{EasingMode=EasingMode.EaseOut}});
         };
         if(frame.IsLoaded)start(frame,null);else frame.Loaded+=start;
     }
@@ -42,9 +42,9 @@ internal static class Frost {
         var fade=new DoubleAnimation(frame.Opacity,0,duration){EasingFunction=ease};
         fade.Completed+=(s,e)=>{if(window.IsVisible)window.Close();};
         window.IsHitTestVisible=false;
-        zoom.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(zoom.ScaleX,.96,duration){EasingFunction=ease});
-        zoom.BeginAnimation(ScaleTransform.ScaleYProperty,new DoubleAnimation(zoom.ScaleY,.96,duration){EasingFunction=ease});
-        shift.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(shift.Y,grid==null?16:-9,duration){EasingFunction=ease});
-        frame.BeginAnimation(UIElement.OpacityProperty,fade);
+        zoom.AnimateAtDisplayRate(ScaleTransform.ScaleXProperty,new DoubleAnimation(zoom.ScaleX,.96,duration){EasingFunction=ease});
+        zoom.AnimateAtDisplayRate(ScaleTransform.ScaleYProperty,new DoubleAnimation(zoom.ScaleY,.96,duration){EasingFunction=ease});
+        shift.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(shift.Y,grid==null?16:-9,duration){EasingFunction=ease});
+        frame.AnimateAtDisplayRate(UIElement.OpacityProperty,fade);
     }
 }

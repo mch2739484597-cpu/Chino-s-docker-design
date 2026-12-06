@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Forms=System.Windows.Forms;
 
 // A process-owned, click-through child draws the original shell icon in the
@@ -272,6 +273,19 @@ internal sealed class DesktopShortcutArrows : IDisposable {
         worker=new Thread(Run){IsBackground=true,Name="Desktop shortcut icons"};
         worker.SetApartmentState(ApartmentState.STA);worker.Start();
     }
+    // Only the STA that owns the corner HWNDs may destroy them. Acknowledge
+    // suspension after those windows and Explorer's clipping region are gone.
+    volatile TaskCompletionSource<bool> tabletPause;
+    internal Task PauseForTablet(){
+        var pause=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        tabletPause=pause;
+        if(worker==null||!worker.IsAlive)pause.TrySetResult(true);
+        return pause.Task;
+    }
+    internal void ResumeDesktop(){
+        var pending=tabletPause;tabletPause=null;dirty=true;
+        if(pending!=null)pending.TrySetResult(false);
+    }
     internal void LayoutChanged(){dirty=true;}
     internal void Pointer(int x,int y){
         if(!HasHoles)return;
@@ -313,7 +327,12 @@ internal sealed class DesktopShortcutArrows : IDisposable {
                 int next=0,earliest=0;
                 timer.Tick+=(s,e)=>{
                     if(finished){Forms.Application.ExitThread();return;}
-                    if(!enabled){if(list!=IntPtr.Zero)Clear();next=0;return;}
+                    var pause=tabletPause;
+                    if(!enabled||pause!=null){
+                        if(list!=IntPtr.Zero||corners.Count!=0)Clear();
+                        next=0;if(pause!=null)pause.TrySetResult(true);
+                        return;
+                    }
                     if(list!=IntPtr.Zero&&!Desktop.IsWindowVisible(list)){Clear();next=0;return;}
                     int now=Environment.TickCount;
                     if(next!=0&&unchecked(now-next)<0&&(!dirty||unchecked(now-earliest)<0))return;
@@ -325,7 +344,7 @@ internal sealed class DesktopShortcutArrows : IDisposable {
                 };
                 timer.Start();Forms.Application.Run();
             }
-        }finally{Clear();}
+        }finally{Clear();var pause=tabletPause;if(pause!=null)pause.TrySetResult(true);}
     }
     static readonly bool classicDesktop=Environment.OSVersion.Version.Major==10&&Environment.OSVersion.Version.Build<22000;
     static int DesktopIconSize(){

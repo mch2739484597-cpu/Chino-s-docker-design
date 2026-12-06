@@ -16,14 +16,50 @@ using Windows.UI.Notifications.Management;
 
 internal sealed class MessageBanners : IDisposable {
     [Flags]enum Source{None=0,Popup=1,Windows=2,Tone=4,SystemCard=8,Snapshot=16}
-    sealed class Message {internal ChatActivation.Preview Visual;internal Message MergedInto;internal string App,Title,Body;internal Windows.ApplicationModel.AppDisplayInfo Display;internal string AppId;internal IntPtr Popup;internal int PopupPid;internal long ProcessStarted;internal bool SystemPopup;internal Source Arrivals;internal uint? Id;internal DateTimeOffset Created;internal bool Generic;internal Source Sources;internal DateTime Observed;}
+    sealed class Message {internal Task<ImageSource> Icon;internal ChatActivation.Preview Visual;internal Message MergedInto;internal string App,Title,Body;internal Windows.ApplicationModel.AppDisplayInfo Display;internal string AppId;internal IntPtr Popup;internal int PopupPid;internal long ProcessStarted;internal bool SystemPopup;internal Source Arrivals;internal uint? Id;internal DateTimeOffset Created;internal bool Generic;internal Source Sources;internal DateTime Observed;}
     readonly List<Message> recentChats=new List<Message>();
+    internal sealed class Notice {
+        internal string App,Title,Body;
+        internal DateTime Time;
+        internal ChatActivation.Preview Visual;
+        internal Action Open;
+        internal Func<Task<ImageSource>> Icon;
+    }
+    readonly List<Message> history=new List<Message>();
+    internal int HistoryVersion {get;private set;}
+    internal void ClearHistory(){history.Clear();HistoryVersion++;}
+    internal IEnumerable<Notice> Notices(){
+        if(disposed||locked||!Interactive())yield break;
+        foreach(var item in history){
+            var msg=item;
+            yield return new Notice{App=msg.App,Title=showDetails?msg.Title:"有新的提醒",Body=showDetails?msg.Body:null,
+                Icon=()=>Logo(msg),Visual=showDetails?msg.Visual:null,Time=msg.Created.LocalDateTime,Open=()=>{if(!disposed&&!locked&&Interactive())Activate(msg);}};
+        }
+    }
+    void Remember(Message msg){
+        if(disposed||locked)return;
+        if(msg.Created==default(DateTimeOffset))msg.Created=DateTimeOffset.Now;
+        if(msg.Id.HasValue)history.RemoveAll(m=>m.Id==msg.Id&&m.Created==msg.Created);
+        history.Insert(0,msg);if(history.Count>40)history.RemoveAt(40);HistoryVersion++;
+    }
     Action refreshShowing;
     DateTime readableUntil;
     readonly DispatcherTimer poll=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};
     readonly Queue<Message> queue=new Queue<Message>();
     static readonly bool hasListener=Windows.Foundation.Metadata.ApiInformation.IsTypePresent("Windows.UI.Notifications.Management.UserNotificationListener");
     readonly Window anchor;
+    readonly ShellBars status;
+    bool TabletBanner {get{return status!=null&&status.TabletActive;}}
+    void PositionBanner(){
+        if(visible==null)return;
+        double width=anchor.Width;
+        visible.Width=Math.Min(TabletBanner?426:358,Math.Max(1,width-24));
+        visible.Left=anchor.Left+(TabletBanner?(width-visible.Width)/2:width-visible.Width-12);
+        visible.Top=Math.Max(0,anchor.Top+anchor.Height)+8;
+    }
+    void ModeChanged(){
+        placement.SetTablet(TabletBanner);PositionBanner();
+    }
     readonly NotificationPlacement placement;
     readonly Dictionary<IntPtr,object> inspecting=new Dictionary<IntPtr,object>();
     sealed class NativeText { internal string[] Lines; internal DateTime Time;internal IntPtr Handle; }
@@ -49,7 +85,7 @@ internal sealed class MessageBanners : IDisposable {
         anchor.Dispatcher.BeginInvoke(new Action(()=>{
             if(disposed)return;
             sessionRevision++;toneBaseline=null;observedRows.Clear();rowOrder.Clear();previousPollKeys=null;locked=e.Reason==Microsoft.Win32.SessionSwitchReason.SessionLock;
-            if(locked){queue.Clear();nativeCards.Clear();recentNative.Clear();recentChats.Clear();pendingRecords.Clear();Dismiss();}
+            if(locked){ClearHistory();queue.Clear();nativeCards.Clear();recentNative.Clear();recentChats.Clear();pendingRecords.Clear();Dismiss();}
             else{if(showDetails)PrimeWeChat();Read();ShowNext();}
         }));
     }
@@ -68,6 +104,8 @@ internal sealed class MessageBanners : IDisposable {
         this.showDetails=showDetails;
         this.anchor=anchor;host=HwndSource.FromHwnd(new WindowInteropHelper(anchor).Handle);
         placement=new NotificationPlacement(host.Handle);
+        status=anchor as ShellBars;
+        if(status!=null){status.TabletModeChanged+=ModeChanged;ModeChanged();}
         this.island=island;placement.SetIsland(island!=null);
         placement.OnPrivateCard=PrivateCard;placement.SetPrivate(!showDetails);
         Microsoft.Win32.SystemEvents.SessionSwitch+=SessionChanged;
@@ -283,7 +321,7 @@ internal sealed class MessageBanners : IDisposable {
     DateTime lastSystemRecord;
     internal void SetDetails(bool value){
         if(showDetails==value)return;
-        showDetails=value;sessionRevision++;toneBaseline=null;observedRows.Clear();rowOrder.Clear();previousPollKeys=null;recentChats.Clear();recentNative.Clear();nativeCards.Clear();pendingRecords.Clear();
+        ClearHistory();showDetails=value;sessionRevision++;toneBaseline=null;observedRows.Clear();rowOrder.Clear();previousPollKeys=null;recentChats.Clear();recentNative.Clear();nativeCards.Clear();pendingRecords.Clear();
         queue.Clear();Dismiss();
         placement.SetPrivate(!value);if(value)PrimeWeChat();
 
@@ -507,7 +545,7 @@ internal sealed class MessageBanners : IDisposable {
     void UpdatePreview(Message target,Message source){
         if(source.Id.HasValue){target.Id=source.Id;target.Created=source.Created;target.Display=source.Display;target.AppId=source.AppId;}
         if(source.Generic||source.Visual!=null&&!target.Generic&&target.Visual==null&&!String.IsNullOrEmpty(target.Body)||!target.Generic&&target.Visual==null&&!String.IsNullOrEmpty(target.Body)&&(source.Body??"").Length<=target.Body.Length)return;
-        target.Visual=source.Visual;target.Title=source.Title;target.Body=source.Body;target.Generic=false;
+        HistoryVersion++;target.Visual=source.Visual;target.Title=source.Title;target.Body=source.Body;target.Generic=false;
         if(target==showing&&refreshShowing!=null){readableUntil=DateTime.UtcNow.AddSeconds(3);refreshShowing();}
     }
     bool ChatDelivery(Message msg){
@@ -557,7 +595,7 @@ internal sealed class MessageBanners : IDisposable {
         if(!showDetails){
             msg.Visual=null;msg.Title="有新的提醒";msg.Body=null;msg.Generic=true;
         }
-        if(NativeDisplayed(msg))return;
+        if(NativeDisplayed(msg)){Remember(msg);return;}
         if(island!=null&&msg.Id.HasValue&&showDetails&&Client(msg.App)==null){
             var native=nativeCards.LastOrDefault(c=>c.Item.SystemPopup&&!c.Item.Id.HasValue&&(DateTime.UtcNow-c.Time).TotalSeconds<=7&&c.Labels.Contains(msg.App)&&Matches(c.Labels,msg));
             if(native!=null){
@@ -598,8 +636,11 @@ internal sealed class MessageBanners : IDisposable {
             UpdatePreview(msg,new Message{Title=msg.Title,Body=rows[0].Body});
         }catch(ElementNotAvailableException){}catch(InvalidOperationException){}catch(COMException){}
     }
+    internal static bool FocusMode;
     void Enqueue(Message message){
         if(disposed||locked)return;
+        Remember(message);
+        if(FocusMode)return;
         if(queue.Count>=20)queue.Dequeue();queue.Enqueue(message);ShowNext();
     }
     internal void Enable(){if(hasListener)EnableListener();}
@@ -657,6 +698,7 @@ internal sealed class MessageBanners : IDisposable {
         }catch(Exception){}finally{reading=false;if(notificationPending&&!disposed){notificationPending=false;Read();}}
     }
     async void ShowNext(){
+        if(FocusMode){queue.Clear();return;}
         if(disposed||locked||showing!=null||queue.Count==0||!Interactive())return;
         var msg=queue.Dequeue();
         showing=msg;
@@ -681,7 +723,7 @@ internal sealed class MessageBanners : IDisposable {
             var handle=new WindowInteropHelper(w).Handle;
             SetWindowLong(handle,-20,Desktop.GetWindowLong(handle,-20)|0x08000080);
         };
-        visible=w;w.Left=anchor.Left+anchor.Width-w.Width-12;w.Top=Math.Max(0,anchor.Top+anchor.Height)+8;
+        visible=w;PositionBanner();
         var shell=Frost.Frame(w,anchor,PanelGlass.DockTint,new Thickness(14),true,18);
         var row=new DockPanel();shell.Child=row;
         var icon=new Border{Width=44,Height=44,CornerRadius=new CornerRadius(11),Margin=new Thickness(0,0,11,0),VerticalAlignment=VerticalAlignment.Center,Background=new SolidColorBrush(Color.FromRgb(70,85,115))};
@@ -701,18 +743,26 @@ internal sealed class MessageBanners : IDisposable {
 
         };
         refreshShowing();
-        var slide=new TranslateTransform(w.Width,0);shell.RenderTransform=slide;
+        var slide=new TranslateTransform();shell.RenderTransform=slide;
         w.Content=new Grid{ClipToBounds=true,Children={shell}};
         int ms=DockSettings.AnimationsEnabled?260:0;
-        var enter=new DoubleAnimation(w.Width,0,TimeSpan.FromMilliseconds(ms)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}};
+        var enter=new DoubleAnimation(TabletBanner?-w.Height:w.Width,0,TimeSpan.FromMilliseconds(ms)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}};
         shell.Cursor=System.Windows.Input.Cursors.Hand;
         shell.MouseLeftButtonUp+=(s,e)=>{e.Handled=true;if(visible!=w||locked||!Interactive())return;w.Close();Activate(msg);};
         w.Closed+=(s,e)=>{visible=null;showing=null;refreshShowing=null;ShowNext();};
-        w.Loaded+=(s,e)=>slide.BeginAnimation(TranslateTransform.XProperty,enter);w.Show();
+        w.Loaded+=(s,e)=>slide.AnimateAtDisplayRate(TabletBanner?TranslateTransform.YProperty:TranslateTransform.XProperty,enter);w.Show();
         DismissAfter(w,slide,ms);
-        try{ImageSource logo;
-            if(msg.Display!=null)logo=await Island.Cover(msg.Display.GetLogo(new Windows.Foundation.Size(64,64)));
-            else logo=await Task.Run(()=>ClientIcon(msg.App));if(logo!=null&&w.IsVisible){icon.Background=new ImageBrush(logo){Stretch=Stretch.Uniform};icon.Child=null;}}catch(Exception){}
+        var logo=await Logo(msg);
+        if(logo!=null&&w.IsVisible){icon.Background=new ImageBrush(logo){Stretch=Stretch.Uniform};icon.Child=null;}
+    }
+    static Task<ImageSource> Logo(Message msg){
+        return msg.Icon??(msg.Icon=ReadLogo(msg));
+    }
+    static async Task<ImageSource> ReadLogo(Message msg){
+        try{
+            if(msg.Display!=null)return await Island.Cover(msg.Display.GetLogo(new Windows.Foundation.Size(96,96)));
+            return await Task.Run(()=>ClientIcon(msg.App));
+        }catch(Exception){return null;}
     }
     internal static void SetGlyphs(TextBlock heading,TextBlock body,string app,ChatActivation.Preview row){
         PutGlyphs(heading,app+"  ·  ",row.SenderGlyphs);
@@ -863,8 +913,8 @@ internal sealed class MessageBanners : IDisposable {
         while(!disposed&&visible==window&&DateTime.UtcNow<readableUntil)await Task.Delay(Math.Max(1,(int)(readableUntil-DateTime.UtcNow).TotalMilliseconds));
         if(disposed||visible!=window)return;
         if(animationMs>0){
-            var exit=new DoubleAnimation(slide.X,window.Width,TimeSpan.FromMilliseconds(animationMs)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseIn}};
-            slide.BeginAnimation(TranslateTransform.XProperty,exit);
+            var exit=new DoubleAnimation(TabletBanner?slide.Y:slide.X,TabletBanner?-window.Height:window.Width,TimeSpan.FromMilliseconds(animationMs)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseIn}};
+            slide.AnimateAtDisplayRate(TabletBanner?TranslateTransform.YProperty:TranslateTransform.XProperty,exit);
             await Task.Delay(animationMs);
         }
         if(!disposed&&visible==window)window.Close();
@@ -874,10 +924,10 @@ internal sealed class MessageBanners : IDisposable {
         foreach(var name in app=="微信"?new[]{"Weixin","WeChat"}:new[]{"QQ","QQNT"}){
             var instances=Process.GetProcessesByName(name);
             try{foreach(var p in instances){
-                try{var icon=CatalogApp.Icon(p.MainModule.FileName);if(icon!=null)return icon;}catch(System.ComponentModel.Win32Exception){}catch(InvalidOperationException){}
+                try{var icon=CatalogApp.DesktopIcon(p.MainModule.FileName,96);if(icon!=null)return icon;}catch(System.ComponentModel.Win32Exception){}catch(InvalidOperationException){}
             }}finally{foreach(var p in instances)p.Dispose();}
         }
         return null;
     }
-    public void Dispose(){disposed=true;System.Threading.Interlocked.Exchange(ref stopTone[0],1);if(listenerSubscribed)try{UserNotificationListener.Current.NotificationChanged-=NotificationChanged;}catch(Exception){}placement.Dispose();Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;if(showHook!=IntPtr.Zero)UnhookWinEvent(showHook);if(nameHook!=IntPtr.Zero)UnhookWinEvent(nameHook);if(locationHook!=IntPtr.Zero)UnhookWinEvent(locationHook);if(destroyHook!=IntPtr.Zero)UnhookWinEvent(destroyHook);poll.Stop();queue.Clear();Dismiss();}
+    public void Dispose(){if(status!=null)status.TabletModeChanged-=ModeChanged;disposed=true;System.Threading.Interlocked.Exchange(ref stopTone[0],1);if(listenerSubscribed)try{UserNotificationListener.Current.NotificationChanged-=NotificationChanged;}catch(Exception){}placement.Dispose();Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;if(showHook!=IntPtr.Zero)UnhookWinEvent(showHook);if(nameHook!=IntPtr.Zero)UnhookWinEvent(nameHook);if(locationHook!=IntPtr.Zero)UnhookWinEvent(locationHook);if(destroyHook!=IntPtr.Zero)UnhookWinEvent(destroyHook);poll.Stop();queue.Clear();Dismiss();}
 }

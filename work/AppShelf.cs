@@ -42,6 +42,7 @@ internal sealed class AppShelf : Grid {
         this.getIcon=icon;this.workers=workers;this.launch=launch;this.pin=pin;this.execute=execute;
         this.indexed=indexed;
         if(indexed)alphabet=new Windows.Globalization.Collation.CharacterGroupings("zh-CN");
+        scroll.PanningMode=PanningMode.VerticalOnly;canvas.Background=Brushes.Transparent;
         scroll.Content=canvas;scroll.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;scroll.HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled;
         ClipToBounds=true;
         scroll.Margin=new Thickness(5);letters.Margin=new Thickness(6);
@@ -135,9 +136,9 @@ internal sealed class AppShelf : Grid {
         var time=TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?ms:0);
         var ease=new System.Windows.Media.Animation.CubicEase{EasingMode=System.Windows.Media.Animation.EasingMode.EaseInOut};
         var size=new System.Windows.Media.Animation.DoubleAnimation(from,to,time){EasingFunction=ease};
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty,size);scale.BeginAnimation(ScaleTransform.ScaleYProperty,size);
+        scale.AnimateAtDisplayRate(ScaleTransform.ScaleXProperty,size);scale.AnimateAtDisplayRate(ScaleTransform.ScaleYProperty,size);
         var fade=new System.Windows.Media.Animation.DoubleAnimation(alpha,end,time){EasingFunction=ease};
-        if(done!=null)fade.Completed+=(s,e)=>done();BeginAnimation(OpacityProperty,fade);
+        if(done!=null)fade.Completed+=(s,e)=>done();this.AnimateAtDisplayRate(OpacityProperty,fade);
     }
     void SwitchIndex(bool show,char letter){
         int id=++transition;

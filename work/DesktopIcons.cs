@@ -126,12 +126,16 @@ internal sealed class DesktopIcons : IDisposable {
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr tag);
     [StructLayout(LayoutKind.Sequential)]struct KeyEvent{public int Key,Scan,Flags,Time;public UIntPtr Tag;}
+    static long shellShortcutAt;
+    internal static bool RecentShellShortcut {get{return DateTime.UtcNow.Ticks-System.Threading.Interlocked.Read(ref shellShortcutAt)<TimeSpan.TicksPerSecond;}}
     IntPtr WinKey(int code,IntPtr msg,IntPtr data){
         if(code>=0){
             var key=(KeyEvent)Marshal.PtrToStructure(data,typeof(KeyEvent));
             if(key.Tag!=RemapTag){
                 bool down=msg.ToInt32()==0x100||msg.ToInt32()==0x104;
                 bool win=key.Key==0x5b||key.Key==0x5c;
+                if(win||down&&(key.Key==0x1b&&GetAsyncKeyState(0x11)<0||heldWin!=0||nativeWin!=0))
+                    System.Threading.Interlocked.Exchange(ref shellShortcutAt,DateTime.UtcNow.Ticks);
                 // Decide on the first down. The foreground can change while Win is held.
                 if(win){
                     int bit=key.Key==0x5b?1:2;
@@ -319,7 +323,8 @@ internal sealed class DesktopIcons : IDisposable {
         if(code>=0&&message.ToInt32()==0x201){
             var mouse=(MouseEvent)Marshal.PtrToStructure(data,typeof(MouseEvent));
             var p=mouse.Position;int time=unchecked((int)mouse.Time);
-            IntPtr root=GetAncestor(WindowFromPoint(p),2);
+            var hit=WindowFromPoint(p);
+            IntPtr root=GetAncestor(hit,2);
             desktopPress=DockEnabled&&DesktopRoot(root);dragStart=p;
             if(root!=dockHandle)InterruptLaunch();
             Desktop.Rect rect;

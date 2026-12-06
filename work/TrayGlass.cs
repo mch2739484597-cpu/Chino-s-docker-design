@@ -131,9 +131,9 @@ internal sealed class TrayGlass : IDisposable {
         double remainder=1-elapsed/160.0,offset=remainder*remainder;
         var duration=TimeSpan.FromMilliseconds(160-elapsed);
         var ease=new QuadraticEase{EasingMode=EasingMode.EaseOut};
-        zoom.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(1-.025*offset,1,duration){EasingFunction=ease});
-        zoom.BeginAnimation(ScaleTransform.ScaleYProperty,new DoubleAnimation(1-.025*offset,1,duration){EasingFunction=ease});
-        shift.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(-8*offset,0,duration){EasingFunction=ease});
+        zoom.AnimateAtDisplayRate(ScaleTransform.ScaleXProperty,new DoubleAnimation(1-.025*offset,1,duration){EasingFunction=ease});
+        zoom.AnimateAtDisplayRate(ScaleTransform.ScaleYProperty,new DoubleAnimation(1-.025*offset,1,duration){EasingFunction=ease});
+        shift.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(-8*offset,0,duration){EasingFunction=ease});
     }
     internal TrayGlass(Window owner,Color tint){
         this.owner=owner;this.tint=tint;

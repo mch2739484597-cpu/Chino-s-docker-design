@@ -75,6 +75,47 @@ internal sealed class CatalogApp {
     [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr icon);
     [DllImport("comctl32.dll")]static extern IntPtr ImageList_GetIcon(IntPtr list,int index,uint style);
     [DllImport("shell32.dll",CharSet=CharSet.Unicode)]static extern int SHGetIconOverlayIndex(string path,int index);
+    [ComImport,Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItemImageFactory {
+        [PreserveSig]int GetImage(System.Drawing.Size size,uint flags,out IntPtr bitmap);
+    }
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
+    static extern int SHCreateItemFromParsingName(string path,IntPtr context,ref Guid id,out IShellItemImageFactory item);
+    [DllImport("gdi32.dll")]static extern bool DeleteObject(IntPtr bitmap);
+    [StructLayout(LayoutKind.Sequential)]struct NativeBitmap {
+        internal int Type,Width,Height,Stride;internal ushort Planes,BitsPerPixel;internal IntPtr Bits;
+    }
+    [StructLayout(LayoutKind.Sequential)]struct BitmapHeader {
+        internal uint Size;internal int Width,Height;internal ushort Planes,Bits;
+        internal uint Compression,ImageSize;internal int XResolution,YResolution;internal uint Colors,Important;
+    }
+    [DllImport("gdi32.dll",EntryPoint="GetObjectW")]static extern int GetBitmapInfo(IntPtr bitmap,int size,out NativeBitmap info);
+    [DllImport("gdi32.dll")]static extern IntPtr CreateCompatibleDC(IntPtr device);
+    [DllImport("gdi32.dll")]static extern bool DeleteDC(IntPtr device);
+    [DllImport("gdi32.dll")]static extern int GetDIBits(IntPtr device,IntPtr bitmap,uint start,uint rows,[Out]byte[] pixels,ref BitmapHeader header,uint usage);
+    internal static BitmapSource DesktopIcon(string target,int pixels){
+        var id=typeof(IShellItemImageFactory).GUID;
+        IShellItemImageFactory factory;
+        if(SHCreateItemFromParsingName(target,IntPtr.Zero,ref id,out factory)>=0){
+            IntPtr bitmap=IntPtr.Zero,dc=IntPtr.Zero;
+            try{
+                // Request icon artwork only. Keep the larger native image for WPF's
+                // downsampler, without asking the shell to enlarge a small resource.
+                if(factory.GetImage(new System.Drawing.Size(pixels,pixels),5,out bitmap)>=0&&bitmap!=IntPtr.Zero){
+                    NativeBitmap b;
+                    if(GetBitmapInfo(bitmap,Marshal.SizeOf(typeof(NativeBitmap)),out b)>0&&b.Width>0&&b.Height>0&&b.Width<=1024&&b.Height<=1024){
+                        var header=new BitmapHeader{Size=(uint)Marshal.SizeOf(typeof(BitmapHeader)),Width=b.Width,Height=-b.Height,Planes=1,Bits=32};
+                        var data=new byte[b.Width*b.Height*4];dc=CreateCompatibleDC(IntPtr.Zero);
+                        if(dc!=IntPtr.Zero&&GetDIBits(dc,bitmap,0,(uint)b.Height,data,ref header,0)==b.Height){
+                            var result=BitmapSource.Create(b.Width,b.Height,96,96,PixelFormats.Pbgra32,null,data,b.Width*4);
+                            result.Freeze();return result;
+                        }
+                    }
+                }
+            }finally{if(dc!=IntPtr.Zero)DeleteDC(dc);if(bitmap!=IntPtr.Zero)DeleteObject(bitmap);Marshal.ReleaseComObject(factory);}
+        }
+        return Icon(target) as BitmapSource;
+    }
     internal static ImageSource Icon(string target,bool shortcutBadge=false){
         IntPtr pidl;uint attrs;if(SHParseDisplayName(target,IntPtr.Zero,out pidl,0,out attrs)!=0)return null;
         try{

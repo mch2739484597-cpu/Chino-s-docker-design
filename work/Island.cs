@@ -344,8 +344,8 @@ internal sealed class Island : Window {
             var bar=(Border)band.Children[i];bar.BeginAnimation(HeightProperty,null);bar.Height=active?4+(i*5)%9:4;
             if(animate){
                 var pulse=new DoubleAnimation(3,8+(i*7)%10,TimeSpan.FromMilliseconds(270+(i*57)%180)){AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever,BeginTime=TimeSpan.FromMilliseconds(i*47)};
-                Timeline.SetDesiredFrameRate(pulse,20);
-                bar.BeginAnimation(HeightProperty,pulse);
+
+                bar.AnimateAtDisplayRate(HeightProperty,pulse);
             }
         }
         if(expanded)ResizeShell();
@@ -385,8 +385,8 @@ internal sealed class Island : Window {
         return new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?260:0)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}};
     }
     void ResizeShell(){
-        shell.BeginAnimation(WidthProperty,Motion(shell.Width,ShowingNotice?352:expanded?(hasMedia?360:296):206));
-        shell.BeginAnimation(HeightProperty,Motion(shell.Height,ShowingNotice?78:expanded?(hasMedia?175:76):28));
+        shell.AnimateAtDisplayRate(WidthProperty,Motion(shell.Width,ShowingNotice?352:expanded?(hasMedia?360:296):206));
+        shell.AnimateAtDisplayRate(HeightProperty,Motion(shell.Height,ShowingNotice?78:expanded?(hasMedia?175:76):28));
     }
     internal void ShowNotice(string heading,string preview,Action open){
         if(dragging)rail.ReleaseMouseCapture();
@@ -415,8 +415,8 @@ internal sealed class Island : Window {
         ResizeShell();
     }
     void Hover(bool over){
-        hover.BeginAnimation(ScaleTransform.ScaleXProperty,Motion(hover.ScaleX,over?1.018:1));
-        hover.BeginAnimation(ScaleTransform.ScaleYProperty,Motion(hover.ScaleY,over?1.025:1));
+        hover.AnimateAtDisplayRate(ScaleTransform.ScaleXProperty,Motion(hover.ScaleX,over?1.018:1));
+        hover.AnimateAtDisplayRate(ScaleTransform.ScaleYProperty,Motion(hover.ScaleY,over?1.025:1));
     }
     internal void Expand(bool value){
         if(ShowingNotice||expanded==value)return;expanded=value;ResizeShell();
@@ -424,8 +424,8 @@ internal sealed class Island : Window {
         detail.Visibility=value?Visibility.Visible:Visibility.Collapsed;
         if(value){
             cloudSample=accessibleSample=DateTime.MinValue;
-            detail.BeginAnimation(OpacityProperty,Motion(0,1));
-            slide.BeginAnimation(TranslateTransform.YProperty,Motion(-8,0));
+            detail.AnimateAtDisplayRate(OpacityProperty,Motion(0,1));
+            slide.AnimateAtDisplayRate(TranslateTransform.YProperty,Motion(-8,0));
             ReadMedia();
         }
     }

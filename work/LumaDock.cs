@@ -15,7 +15,8 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.2.9.1")]
+[assembly:System.Reflection.AssemblyFileVersion("2.3.0.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.3.0")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -254,6 +255,7 @@ internal sealed partial class Dock : Window {
         }finally{EndLaunch(stage);}
     }
     async void Launch(string path,string args="",System.Drawing.Point? origin=null,bool accountLogin=false){
+        if(BlockTabletLaunch(path,args))return;
         RunLog.Event("application.launch-request");
         string key=path;
         if(!origin.HasValue&&pins.Contains(key,StringComparer.OrdinalIgnoreCase))origin=PinOrigin("pin/"+key);
@@ -311,6 +313,7 @@ internal sealed partial class Dock : Window {
         if(taskManager)startingTaskManager=true;
         try{
             var info=new ProcessStartInfo(path,args){UseShellExecute=true};
+            if(status!=null&&status.TabletActive)info.WindowStyle=ProcessWindowStyle.Maximized;
             if(windowEvents==null||!DockSettings.AnimationsEnabled){
                 using(await System.Threading.Tasks.Task.Run(()=>Process.Start(info))){}return;
             }
@@ -374,7 +377,7 @@ internal sealed partial class Dock : Window {
             else if(!qqLogin&&!severalHidden&&hiddenMain!=IntPtr.Zero)stage.PrepareHidden(hiddenMain);
             TrackLaunch(stage,stage.HeldWindow);
             Desktop.SetForegroundWindow(new WindowInteropHelper(this).Handle);
-            if(!qqLogin&&guardReady&&!explorer&&expected!=null&&!Same(expected,taskManagerPath)&&!System.IO.Path.GetExtension(path).Equals(".url",StringComparison.OrdinalIgnoreCase))
+            if(info.WindowStyle!=ProcessWindowStyle.Maximized&&!qqLogin&&guardReady&&!explorer&&expected!=null&&!Same(expected,taskManagerPath)&&!System.IO.Path.GetExtension(path).Equals(".url",StringComparison.OrdinalIgnoreCase))
                 info.WindowStyle=ProcessWindowStyle.Minimized;
             using(var process=await System.Threading.Tasks.Task.Run(()=>{
                 var launched=Process.Start(info);
@@ -513,7 +516,16 @@ internal sealed partial class Dock : Window {
             if(volumeHud!=null)volumeHud.Close();
         }
         if(top&&status==null){
-            barHidden=false;status=new ShellBars(OpenLauncher,CloseLauncher,()=>Launch(taskManagerPath),()=>Launch("ms-settings:taskbar"));status.Show();
+            barHidden=false;status=new ShellBars(OpenLauncher,CloseLauncher,()=>Launch(taskManagerPath),()=>Launch("ms-settings:taskbar"));
+            status.TabletCorners=shortcutArrows;
+            status.TabletLaunch=p=>{
+                var origin=status.TabletLaunchOrigin;
+                if(p.StartsWith("shell:",StringComparison.OrdinalIgnoreCase))Launch("explorer.exe",p,origin);else Launch(p,"",origin);
+            };
+            status.RevealTabletDock=()=>{
+                keepDockUntil=DateTime.UtcNow.AddSeconds(3);TrackEdge();RaiseOverlay(this);
+            };
+            status.TabletMessages=()=>banners;status.Show();
         }
         if(banners!=null)banners.SetDetails(!Enabled(DockFeature.HideNotificationDetails));
         if(top&&!preview){
@@ -754,6 +766,9 @@ internal sealed partial class Dock : Window {
                 return;
             }
         }
+        if(status!=null&&status.TabletActive&&!IsZoomed(h)&&(Desktop.GetWindowLong(h,-16)&0x10000)!=0
+            &&GetAncestor(h,3)==h&&WindowIdentity.AcceptsWindowCommands(h)&&!FullscreenSession.NativePresentation(h))
+            Desktop.ShowWindowAsync(h,3);
         ActivateWindow(h);
     }
     List<Entry> Windows(bool zOrder=false,bool launchCandidates=false) {
@@ -845,6 +860,7 @@ internal sealed partial class Dock : Window {
             if(island!=null){island.BeginAnimation(Window.TopProperty,null);island.Top=3;island.Topmost=island.ShowingNotice&&!fullscreen||large&&!coversTop;}
             barHidden=false;return;
         }
+        status.UpdateTabletBar();
         bool auto=Enabled(DockFeature.AutoHideBar),match=Enabled(DockFeature.MatchCaption);
         var now=DateTime.UtcNow;
         if((auto||match)&&now>=nextBarCheck){
@@ -856,7 +872,8 @@ internal sealed partial class Dock : Window {
         bool edge=screen.Contains(mouse)&&mouse.Y<=screen.Top+2;
         bool notice=island!=null&&island.ShowingNotice&&!fullscreen;
         if(edge||status.IsMouseOver||status.PanelOpen||launcher!=null||(island!=null&&island.IsMouseOver)||notice)keepBarUntil=now.AddMilliseconds(350);
-        bool hide=auto&&filled&&now>=keepBarUntil;
+        bool tabletBar=status.TabletActive&&!fullscreen;
+        bool hide=!tabletBar&&auto&&filled&&now>=keepBarUntil;
         if(auto){
             status.Width=SystemParameters.PrimaryScreenWidth;
             if(hide!=barHidden){
@@ -865,7 +882,7 @@ internal sealed partial class Dock : Window {
                 barHidden=hide;
             }else if(island!=null&&hide&&!island.HasAnimatedProperties&&island.Top>=0)SlideBar(island,-island.Height);
         }
-        bool onTop=(!auto||filled)&&(!fullscreen||edge||status.PanelOpen||launcher!=null);
+        bool onTop=(tabletBar||!auto||filled)&&(!fullscreen||edge||status.PanelOpen||launcher!=null);
         if(status.Topmost!=onTop)status.Topmost=onTop;
         if(island!=null&&island.Topmost!=(onTop||notice))island.Topmost=onTop||notice;
         if(auto&&filled&&edge&&!hide&&GetAncestor(WindowFromPoint(mouse),2)!=new WindowInteropHelper(status).Handle){
@@ -877,7 +894,7 @@ internal sealed partial class Dock : Window {
         double start=window.Top;
         window.BeginAnimation(Window.TopProperty,null);window.Top=destination;
         if(DockSettings.AnimationsEnabled&&start!=destination&&!Double.IsNaN(start))
-            window.BeginAnimation(Window.TopProperty,new DoubleAnimation(start,destination,TimeSpan.FromMilliseconds(170)){
+            window.AnimateAtDisplayRate(Window.TopProperty,new DoubleAnimation(start,destination,TimeSpan.FromMilliseconds(170)){
                 EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop});
     }
     static void YieldBarWindow(Window window,bool yield){
@@ -888,14 +905,23 @@ internal sealed partial class Dock : Window {
     }
     IntPtr fullscreenWindow;
     bool atBottomEdge;
+    bool IsTabletApp(IntPtr foreground){
+        if(foreground==IntPtr.Zero||foreground==DesktopShell())return false;
+        int pid;Desktop.GetWindowThreadProcessId(foreground,out pid);
+        return pid!=ownPid&&(Desktop.GetWindowLong(foreground,-16)&0x00c00000)!=0;
+    }
     void TrackEdge(){
         if(closing)return;
         var foreground=Desktop.GetForegroundWindow();
-        if(!preview){DesktopIcons.RefreshGameState(foreground);FullscreenSession.Observe(foreground);}
+        if(!preview){
+            DesktopIcons.RefreshGameState(foreground);FullscreenSession.Observe(foreground);
+            if(BlockFullscreenGame(foreground))return;
+        }
         if(windowEvents!=null)windowEvents.CheckProtectedWindow();
         if(upperEdge!=null)upperEdge.Align();
         bool large=LargeApplication();
         maximized=large;
+        if(status!=null&&status.TabletActive)status.UpdateHomeEdge((large||IsTabletApp(foreground))&&(dockHidden||!Enabled(DockFeature.Dock)));
         var mouse=System.Windows.Forms.Cursor.Position;
         var screen=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
         // A borderless client may draw its caption inside the appbar reservation.
@@ -905,16 +931,18 @@ internal sealed partial class Dock : Window {
         UpdateBar(large,coversTop,fullscreen!=IntPtr.Zero,mouse,screen);
         // An app can enforce its own bounds or run at a higher integrity level.
         // Let the actual title buttons receive input while it occupies the reservation.
-        bool yieldBar=(upperEdge!=null&&upperEdge.OverlapsBar(foreground)||
+        bool overlap=upperEdge!=null?upperEdge.OverlapsBar(foreground):
+            status!=null&&status.TabletActive&&ScreenEdge.OverlapsUnreservedBar(foreground,new WindowInteropHelper(status).Handle);
+        bool yieldBar=(overlap||
             fullscreen!=IntPtr.Zero&&FullscreenSession.NativePresentation(foreground))&&
             launcher==null&&(status==null||!status.PanelOpen);
         YieldBarWindow(status,yieldBar);if(island!=null)YieldBarWindow(island,yieldBar&&(fullscreen!=IntPtr.Zero||!island.ShowingNotice));
-        if(!Enabled(DockFeature.Dock))return;
+        if(!Enabled(DockFeature.Dock)||status!=null&&status.CenterOpen)return;
         bool bottom=screen.Contains(mouse)&&mouse.Y>=screen.Bottom-2;
         bool enteringFullscreen=fullscreen!=IntPtr.Zero&&fullscreen!=fullscreenWindow;
         if(fullscreenWindow!=fullscreen)RunLog.Event("display.fullscreen",fullscreen==IntPtr.Zero?"left":"entered");
         fullscreenWindow=fullscreen;
-        if(enteringFullscreen)keepDockUntil=DateTime.MinValue;
+        if(enteringFullscreen&&!(status!=null&&status.TabletActive))keepDockUntil=DateTime.MinValue;
         bool reveal=bottom&&(fullscreen==IntPtr.Zero||(!enteringFullscreen&&(!atBottomEdge||!dockHidden)));
         atBottomEdge=bottom;
         if(reveal){
@@ -933,14 +961,14 @@ internal sealed partial class Dock : Window {
                 hoverPreview.Tick(over,over==null?DockPreview.NoItems:over.Item.Members,over==null?null:over.PreviewIcon);
             }
         }
-        if(!enteringFullscreen&&!dockHidden&&(IsMouseOver||hoverPreview!=null&&hoverPreview.Open||
+        if(DateTime.UtcNow>=keepDockUntil&&!enteringFullscreen&&!dockHidden&&(IsMouseOver||hoverPreview!=null&&hoverPreview.Open||
             large&&GetAncestor(WindowFromPoint(mouse),2)==new WindowInteropHelper(this).Handle))
             keepDockUntil=DateTime.UtcNow.AddMilliseconds(220);
-        bool hide=large && pressedTile==null && overview==null && launcher==null && (status==null||!status.UsingNativeTray) && !menuOpen && !(ContextMenu!=null&&ContextMenu.IsOpen) && DateTime.UtcNow>=keepDockUntil;
+        bool hide=(status!=null&&status.Keyboard!=null&&status.Keyboard.Visible)||large && pressedTile==null && overview==null && launcher==null && (status==null||!status.UsingNativeTray) && !menuOpen && !(ContextMenu!=null&&ContextMenu.IsOpen) && DateTime.UtcNow>=keepDockUntil;
         if(hide==dockHidden)return;
         dockHidden=hide;
         if(!hide&&large)RaiseOverlay(this);
-        edgeSlide.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(edgeSlide.Y,hide?Height+8:0,
+        edgeSlide.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(edgeSlide.Y,hide?Height+8:0,
             TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?230:0)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseInOut}});
     }
     async void RefreshLens(){
@@ -1006,14 +1034,16 @@ internal sealed partial class Dock : Window {
         finally{EndLaunch(stage);}
     }
     static void Glide(Animatable target,DependencyProperty property,double from,double to){
-        target.BeginAnimation(property,new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?330:0)){
+        target.AnimateAtDisplayRate(property,new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?330:0)){
             EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
     }
     async void UpdateDock() {
         if(refreshing||closing)return;
         refreshing=true;
         try{
-        if(replacesTaskbar)ShellBars.Native(false);
+        if(replacesTaskbar){
+            if(status!=null&&status.TabletActive)ShellBars.ReplaceTaskbar(true);else ShellBars.Native(false);
+        }
         if(menuOpen)return;
         if((island!=null||Enabled(DockFeature.Dock)||status!=null) && tintTicks++%12==0 && opening==null){
             var color=await System.Threading.Tasks.Task.Run(()=>WallpaperTint.Sample());
@@ -1121,7 +1151,7 @@ internal sealed partial class Dock : Window {
                 Glide(translate,TranslateTransform.YProperty,old.Y-current.Y,0);
             }else if(previous.Count>0){
                 Glide(translate,TranslateTransform.YProperty,23,0);
-                slot.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?230:0)));
+                slot.AnimateAtDisplayRate(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?230:0)));
             }
         }
         Top=(replacesTaskbar?SystemParameters.PrimaryScreenHeight:area.Bottom)-Height-4;
@@ -1215,7 +1245,24 @@ internal sealed partial class Dock : Window {
         stack.RunningDots=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,Height=4,Margin=new Thickness(0,3,0,0)};
         stack.Children.Add(stack.RunningDots);BindTile(stack,item);
         System.Windows.Automation.AutomationProperties.SetName(stack,item.Title);
+        TouchDevice tileFinger=null;Point touchStart=new Point();IntPtr touchFront=IntPtr.Zero;int? tileTouch=null;
+        stack.PreviewTouchDown+=(s,e)=>{
+            if(status==null||!status.TabletActive)return;
+            e.Handled=true;tileTouch=e.Timestamp;
+            if(tileFinger!=null||!e.TouchDevice.Capture(stack))return;
+            tileFinger=e.TouchDevice;touchStart=e.GetTouchPoint(stack).Position;
+            touchFront=Desktop.GetForegroundWindow();if(touchFront==new WindowInteropHelper(this).Handle)touchFront=lastApplication;
+        };
+        stack.PreviewTouchUp+=(s,e)=>{
+            if(tileFinger!=e.TouchDevice)return;
+            e.Handled=true;tileTouch=e.Timestamp;var p=e.GetTouchPoint(stack).Position;
+            tileFinger=null;e.TouchDevice.Capture(null);
+            if((p-touchStart).Length<12&&new Rect(stack.RenderSize).Contains(p))
+                ActivateTile(stack,touchFront,TileCenter(tile));
+        };
+        stack.LostTouchCapture+=(s,e)=>{if(e.TouchDevice==tileFinger)tileFinger=null;};
         stack.MouseLeftButtonDown+=(s,e)=>{
+            if(TabletDesktop.PromotedTouch(e,tileTouch)){e.Handled=true;return;}
             if(closing)return;
             pressedTile=stack;pressedAt=System.Windows.Forms.Cursor.Position;pressedOrigin=TileCenter(tile);
             pressInDock=e.GetPosition(this);gripX=e.GetPosition(stack).X;
@@ -1265,13 +1312,17 @@ internal sealed partial class Dock : Window {
             if(IsMouseCaptured)ReleaseMouseCapture();
             return;
         }
-        var item=slot.Item;var front=pressedApp;var origin=pressedOrigin;
+        var front=pressedApp;var origin=pressedOrigin;
         pressedTile=null;pressedApp=IntPtr.Zero;e.Handled=true;
         if(IsMouseCaptured)ReleaseMouseCapture();
         var cursor=System.Windows.Forms.Cursor.Position;
         if(!slot.IsMouseOver&&
             (Math.Abs(cursor.X-pressedAt.X)>SystemParameters.MinimumHorizontalDragDistance||
              Math.Abs(cursor.Y-pressedAt.Y)>SystemParameters.MinimumVerticalDragDistance))return;
+        ActivateTile(slot,front,origin);
+    }
+    void ActivateTile(TileSlot slot,IntPtr front,System.Drawing.Point origin){
+        var item=slot.Item;
         if(status!=null)status.Dismiss();
         if(item.Title!="启动台"&&!item.Title.StartsWith("开始 ·"))CloseLauncher();
         bool qq=ChatActivation.IsQqTarget(item.AppPath??item.Path,item.AppId);
@@ -1427,6 +1478,7 @@ internal sealed partial class Dock : Window {
     void RunCatalogCommand(Window window,CatalogApp app,CatalogCommand command){
         if(window!=launcher)return;
         window.Close();
+        if(Same(command.Verb,"runas")&&BlockTabletLaunch(app.Target,""))return;
         if(command.IsUninstall && MessageBox.Show(this,"要卸载“"+app.Name+"”吗？","卸载应用",
             MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
         try{
@@ -1608,6 +1660,8 @@ internal sealed partial class Dock : Window {
         try{return app.Run();}finally{timer.Stop();}
     }
     [STAThread] static int Main(string[] args) {
+        // Prefer WM_POINTER for digitizers that are attached after the Dock starts.
+        AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport",true);
         if(args.Length==1&&args[0]=="--open-existing-qq")return ChatActivation.OpenQq();
         if(args.Length==1&&args[0]=="--invoke-wechat-tray"){
             try{return ChatActivation.TrayAction("微信")?0:1;}catch(Exception){return 1;}
@@ -1661,6 +1715,7 @@ internal sealed partial class Dock : Window {
                 RunLog.Initialize();RunLog.Started();
                 AppDomain.CurrentDomain.UnhandledException+=(s,e)=>{RunLog.Error("session.unhandled",e.ExceptionObject as Exception);RunLog.Flush();};
             }
+            DisplayAnimation.Initialize();
             var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
             if(!preview)app.DispatcherUnhandledException+=(s,e)=>{RunLog.Error("dispatcher.unhandled",e.Exception);RunLog.Flush();};
             var dock=new Dock(preview);app.MainWindow=dock;

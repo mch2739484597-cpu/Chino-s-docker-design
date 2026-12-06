@@ -54,7 +54,7 @@ internal static class PowerMenu {
         root.Loaded+=(s,e)=>{
             close.Focus();
             if(DockSettings.AnimationsEnabled)
-                root.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(150)));
+                root.AnimateAtDisplayRate(UIElement.OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(150)));
         };
         return root;
     }

@@ -9,6 +9,7 @@ internal sealed class ScreenEdge : IDisposable {
         public uint Size; public IntPtr Handle; public uint Callback,Edge; public Desktop.Rect Rect; public IntPtr Param;
     }
     [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint message,ref Data data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string message);
     [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
     internal static bool NativeAutoHide(){
@@ -16,9 +17,28 @@ internal sealed class ScreenEdge : IDisposable {
         return (SHAppBarMessage(4,ref d).ToUInt64()&1)!=0;
     }
     internal static void SetNativeAutoHide(bool enabled){
-        var d=new Data{Size=(uint)Marshal.SizeOf(typeof(Data))};
+        var d=new Data{Size=(uint)Marshal.SizeOf(typeof(Data)),Handle=FindWindow("Shell_TrayWnd",null)};
+        if(d.Handle==IntPtr.Zero)return;
         long flags=(long)SHAppBarMessage(4,ref d).ToUInt64();
         d.Param=new IntPtr(enabled?flags|1:flags&~1L);SHAppBarMessage(10,ref d);
+    }
+    // Reserve just the part of the keyboard not already excluded by Windows.
+    internal sealed class KeyboardSpace : IDisposable {
+        readonly HwndSource host=new HwndSource(new HwndSourceParameters("Chino 平板键盘工作区"){
+            WindowStyle=unchecked((int)0x80000000),ExtendedWindowStyle=0x08000080,Width=1,Height=1});
+        bool registered;
+        internal void Fit(System.Drawing.Rectangle monitor,int top){
+            var d=new Data{Size=(uint)Marshal.SizeOf(typeof(Data)),Handle=host.Handle,Edge=3};
+            if(!registered){registered=SHAppBarMessage(0,ref d)!=UIntPtr.Zero;if(!registered)return;}
+            d.Rect=new Desktop.Rect{Left=monitor.Left,Top=top,Right=monitor.Right,Bottom=monitor.Bottom};
+            SHAppBarMessage(2,ref d);
+            d.Rect.Top=Math.Min(d.Rect.Bottom,top);
+            SHAppBarMessage(3,ref d);
+        }
+        public void Dispose(){
+            if(registered){var d=new Data{Size=(uint)Marshal.SizeOf(typeof(Data)),Handle=host.Handle};SHAppBarMessage(1,ref d);}
+            host.Dispose();
+        }
     }
     readonly HwndSource source;
     readonly bool top;
@@ -35,8 +55,8 @@ internal sealed class ScreenEdge : IDisposable {
     readonly MoveEvent moveCallback;
     IntPtr moveHook,moving,lastFixed;
     System.Drawing.Rectangle startBounds,lastOverlap;
-    readonly int ownPid=System.Diagnostics.Process.GetCurrentProcess().Id;
-    bool ApplicationOnBarMonitor(IntPtr h){
+    static readonly int ownPid=System.Diagnostics.Process.GetCurrentProcess().Id;
+    static bool ApplicationOnBarMonitor(IntPtr h){
         int pid;
         if(h==IntPtr.Zero||!Desktop.IsWindowVisible(h)||Desktop.IsIconic(h)||
            Desktop.GetWindowThreadProcessId(h,out pid)==0||pid==ownPid||!System.Windows.Forms.Screen.FromHandle(h).Primary)return false;
@@ -49,6 +69,13 @@ internal sealed class ScreenEdge : IDisposable {
         if(!ApplicationOnBarMonitor(h))return false;
         var bar=reserved;
         if((!registered||bar.Bottom<=bar.Top||modeSettling)&&!Desktop.GetWindowRect(source.Handle,out bar))return false;
+        return Intersects(h,bar);
+    }
+    internal static bool OverlapsUnreservedBar(IntPtr h,IntPtr barWindow){
+        Desktop.Rect bar;
+        return ApplicationOnBarMonitor(h)&&Desktop.GetWindowRect(barWindow,out bar)&&Intersects(h,bar);
+    }
+    static bool Intersects(IntPtr h,Desktop.Rect bar){
         var frame=WindowFrame.DisplayBounds(h);
         return frame.Right>bar.Left&&frame.Left<bar.Right&&frame.Top<bar.Bottom&&frame.Bottom>bar.Top;
     }

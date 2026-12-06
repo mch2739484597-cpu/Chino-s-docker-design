@@ -1,6 +1,7 @@
 """Export the public build inputs. Run from any directory with Python 3."""
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
+import sys
 import re
 import json
 import hashlib
@@ -15,9 +16,14 @@ descriptor = json.loads((root / "updates/release.json").read_text(encoding="utf-
 windows = out / f"Chino Docker design-{version}-Windows.zip"
 binary_version = re.search(r"^VersionInfoVersion=(.+)$", (work / "LumaDock.iss").read_text(encoding="utf-8-sig"), re.M)[1].strip()
 tag_version = version if binary_version == version + ".0" else binary_version
-if descriptor["tag_name"] != f"v{tag_version}":
+beta = "--beta" in sys.argv[1:]
+if beta:
+    out = out / f"v{version}-beta"
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / f"Chino Docker design-{version}-beta-source.zip"
+if not beta and descriptor["tag_name"] != f"v{tag_version}":
     raise ValueError("Build the matching Windows ZIP with work/package-release.ps1 first")
-if windows.exists():
+if not beta and windows.exists():
     asset, = descriptor["assets"]
     if asset["size"] != windows.stat().st_size or asset["digest"] != "sha256:" + hashlib.sha256(windows.read_bytes()).hexdigest():
         raise ValueError("The tagged update manifest and Windows ZIP do not match")
@@ -27,8 +33,7 @@ patterns = [
     "work/BrandMarks.xml", "work/Chino Docker design.ico", "work/LumaDock.iss",
     "work/build.ps1", "work/build-genie.ps1", "work/package-release.ps1", "work/package-source.py",
     "work/helper/*.cs", "work/helper/ShortcutBlank.ico", "work/tour/tour*.png",
-    "work/tests/GitHubUpdateTests.cs", "work/tests/test-github-updates.ps1",
-    "work/tests/PanelSettingsTests.cs", "work/tests/LogonTaskTests.cs", "work/tests/test-panel-startup.ps1",
+    "work/tests/*.cs", "work/tests/*.ps1",
     "outputs/Chino Docker design 使用说明.html", "outputs/Chino Docker design 功能导览.html",
 ]
 files = set()
