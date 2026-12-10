@@ -2,6 +2,7 @@
     [ValidateSet('x64','x86')][string]$Architecture='x64',
     [string]$AppPath,
     [switch]$InspectRunning,
+    [switch]$EdgeReveal,
     [string]$ScreenshotPath,
     [int]$TargetProcessId=0
 )
@@ -78,7 +79,9 @@ try{
     $probe=Join-Path $scratch 'MergedBarTests.exe'
     $hive=Join-Path $scratch 'test.hiv'
     $refs=@('System.Drawing','System.Xaml','WPF\PresentationFramework','WPF\WindowsBase','WPF\PresentationCore','WPF\UIAutomationTypes') | ForEach-Object {"/r:$fx\$_.dll"}
-    & "$fx\csc.exe" /nologo /codepage:65001 "/platform:$Architecture" "/out:$probe" /main:MergedBarTests @refs (Join-Path $PSScriptRoot 'PanelSettingsTests.cs') (Join-Path $PSScriptRoot 'MergedBarTests.cs')
+    $testClass=if($EdgeReveal){'DockEdgeRevealTests'}else{'MergedBarTests'}
+    if($EdgeReveal){$refs+="/r:$fx\System.Windows.Forms.dll"}
+    & "$fx\csc.exe" /nologo /codepage:65001 "/platform:$Architecture" "/out:$probe" "/main:$testClass" @refs (Join-Path $PSScriptRoot 'PanelSettingsTests.cs') (Join-Path $PSScriptRoot "$testClass.cs")
     if($LASTEXITCODE){throw 'Unable to compile merged bar checks'}
     $probeArgs=@($app,$hive,$PSCommandPath)
     if($ScreenshotPath){$probeArgs+=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ScreenshotPath)}

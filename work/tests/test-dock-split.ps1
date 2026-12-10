@@ -15,6 +15,7 @@ public static class SplitShelfTest {
         uint style,int x,int y,int width,int height,IntPtr parent,IntPtr menu,IntPtr module,IntPtr create);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window,int command);
     [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
 
     const BindingFlags Instance=BindingFlags.Instance|BindingFlags.NonPublic;
     static void Expect(string label,bool actual,bool expected) {
@@ -22,11 +23,11 @@ public static class SplitShelfTest {
     }
     public static void Run(string assembly) {
         var type=Assembly.LoadFrom(assembly).GetType("DockShelfOverlap",true);
-        var bottom=type.GetMethod("BottomTile",BindingFlags.Static|BindingFlags.NonPublic);
+        var overlap=type.GetMethod("OverlapsShelf",BindingFlags.Static|BindingFlags.NonPublic);
         var work=new Rectangle(0,40,1920,1040);
         var shelf=new Rectangle(430,1008,1060,64);
         Action<string,Rectangle,bool> check=(label,window,expected)=>Expect(label,
-            (bool)bottom.Invoke(null,new object[]{window,work,shelf,12}),expected);
+            (bool)overlap.Invoke(null,new object[]{window,work,shelf}),expected);
         check("Left half",new Rectangle(0,40,960,1040),true);
         check("Right half",new Rectangle(960,40,960,1040),true);
         check("Bottom left quarter",new Rectangle(0,560,960,520),true);
@@ -37,33 +38,69 @@ public static class SplitShelfTest {
         check("Second monitor",new Rectangle(-960,40,960,1040),false);
         check("Full work area already handled by foreground logic",work,false);
         check("Empty bounds",Rectangle.Empty,false);
+        check("Floating window just touching from above",new Rectangle(500,708,650,300),false);
+        check("Floating window overlapping by one pixel",new Rectangle(500,709,650,300),true);
+        check("Floating window one pixel above",new Rectangle(500,707,650,300),false);
+        check("Floating window just touching the side",new Rectangle(1490,1009,300,60),false);
+        check("Floating window overlapping from the side",new Rectangle(1489,1009,300,60),true);
+        var edge=type.GetMethod("AtBottomEdge",BindingFlags.Static|BindingFlags.NonPublic);
+        var screen=new Rectangle(-1920,-120,1920,1200);
+        Func<int,int,bool> atEdge=(x,y)=>(bool)edge.Invoke(null,new object[]{new Point(x,y),screen});
+        Expect("Left corner reveals",atEdge(screen.Left,screen.Bottom-1),true);
+        Expect("Right corner reveals",atEdge(screen.Right-1,screen.Bottom-1),true);
+        Expect("Center reveals",atEdge(screen.Left+960,screen.Bottom-2),true);
+        Expect("Above bottom edge",atEdge(screen.Left+960,screen.Bottom-3),false);
+        Expect("Neighbouring monitor",atEdge(screen.Right,screen.Bottom-1),false);
         // Test only our fixture handles. Zero alpha and no-activate show commands keep the
         // foreground application and input untouched while Windows supplies real frame bounds.
         IntPtr prior=SetThreadDpiAwarenessContext(new IntPtr(-4));
         IntPtr owner=IntPtr.Zero,lower=IntPtr.Zero;
+        var fixtures=new System.Collections.Generic.List<IntPtr>();
         try {
             var monitor=Screen.PrimaryScreen;
             var area=monitor.WorkingArea;
             int half=area.Height/2;
             var strip=new Rectangle(area.Left+area.Width/4,area.Bottom-64,area.Width/2,60);
             owner=CreateWindowEx(0x80,"STATIC","",0x80000000,0,0,1,1,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
-            lower=CreateWindowEx(0x80020,"STATIC","Chino split fixture",0x80CF0000,area.Left,area.Top+half,
+            lower=CreateWindowEx(0x80000,"STATIC","Chino split fixture",0x80CF0000,area.Left,area.Top+half,
                 area.Width/2,area.Height-half,owner,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
             if(owner==IntPtr.Zero||lower==IntPtr.Zero||!SetLayeredWindowAttributes(lower,0,0,2))
                 throw new Exception("Cannot create transparent fixture window");
             ShowWindow(lower,4);
-            var tile=type.GetMethod("TiledWindow",BindingFlags.Static|BindingFlags.NonPublic);
-            Func<int,bool> matches=pid=>(bool)tile.Invoke(null,new object[]{lower,pid,strip,area,monitor,16});
-            Expect("Visible bottom tile",matches(-1),true);
+            var candidate=type.GetMethod("ObstructingWindow",BindingFlags.Static|BindingFlags.NonPublic);
+            Func<IntPtr,int,bool> matches=(h,pid)=>(bool)candidate.Invoke(null,new object[]{h,pid,strip,area,"Static"});
+            Expect("Visible bottom tile",matches(lower,-1),true);
             var scan=type.GetMethod("Occupied",Instance);
             Expect("Non-foreground tile in z-order",(bool)scan.Invoke(Activator.CreateInstance(type,true),
-                new object[]{owner,-1,strip,monitor,16}),true);
-            Expect("Ignore Dock process",matches(System.Diagnostics.Process.GetCurrentProcess().Id),false);
+                new object[]{owner,-1,strip,monitor}),true);
+            Expect("Ignore Dock process",matches(lower,System.Diagnostics.Process.GetCurrentProcess().Id),false);
             ShowWindow(lower,7);
-            Expect("Ignore minimized tile",matches(-1),false);
+            Expect("Ignore minimized tile",matches(lower,-1),false);
             ShowWindow(lower,0);
-            Expect("Ignore hidden tile",matches(-1),false);
+            Expect("Ignore hidden tile",matches(lower,-1),false);
+            Func<uint,uint,IntPtr,IntPtr> fixture=(ex,style,parent)=>{
+                var h=CreateWindowEx(ex|0x80000,"STATIC","Chino overlap fixture",style,strip.Left+12,strip.Top-54,
+                    180,82,parent,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
+                if(h==IntPtr.Zero)throw new Exception("Cannot create overlap fixture");
+                fixtures.Add(h);
+                if(!SetLayeredWindowAttributes(h,0,0,2))throw new Exception("Cannot hide fixture pixels");
+                ShowWindow(h,4);
+                return h;
+            };
+            Expect("Fixed-size captioned dialog",matches(fixture(0,0x80C80000,owner),-1),true);
+            var flat=fixture(0,0x80000000,IntPtr.Zero);
+            Expect("Frameless floating application",matches(flat,-1),true);
+            Expect("Shell taskbar class", (bool)candidate.Invoke(null,new object[]{flat,-1,strip,area,"Shell_TrayWnd"}),false);
+            if(!SetWindowPos(flat,IntPtr.Zero,strip.Left+12,strip.Top-100,0,0,0x15))
+                throw new Exception("Cannot move fixture");
+            Expect("Floating application moved clear",matches(flat,-1),false);
+            Expect("Owned popup",matches(fixture(0,0x80000000,owner),-1),false);
+            Expect("Click-through overlay",matches(fixture(0x20,0x80000000,IntPtr.Zero),-1),false);
+            Expect("Desktop pet overlay",matches(fixture(8,0x80000000,IntPtr.Zero),-1),false);
+            Expect("Tool window",matches(fixture(0x80,0x80C80000,owner),-1),false);
+            Expect("Non-activating overlay",matches(fixture(0x08000000,0x80C80000,owner),-1),false);
         } finally {
+            foreach(var h in fixtures)DestroyWindow(h);
             if(lower!=IntPtr.Zero)DestroyWindow(lower);
             if(owner!=IntPtr.Zero)DestroyWindow(owner);
             if(prior!=IntPtr.Zero)SetThreadDpiAwarenessContext(prior);
@@ -72,4 +109,4 @@ public static class SplitShelfTest {
 }
 '@
 [SplitShelfTest]::Run($appPath)
-'Passed 10 layout cases and 5 native split-window checks.'
+'Passed 15 overlap geometries, 5 edge positions and 14 native window checks.'
