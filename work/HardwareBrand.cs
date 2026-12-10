@@ -94,12 +94,23 @@ internal sealed class HardwareBrand {
         using(var oem=Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\OEMInformation"))
             return Resolve(Portable(),Read(bios,"SystemManufacturer"),Read(bios,"BaseBoardManufacturer"),Read(oem,"Manufacturer"),Read(oem,"Logo"));
     }
-    internal static async void Show(ContentControl host){
+    internal static async void Show(ContentControl host,bool followForeground=false){
         HardwareBrand brand;
         try{brand=await Task.Run(()=>Detect());}catch(Exception){brand=new HardwareBrand{Name="电脑"};}
-        host.Content=brand.Logo==null?(object)new TextBlock{Text=brand.Name,FontWeight=FontWeights.SemiBold,
-            Foreground=Brushes.White,MaxWidth=90,TextTrimming=TextTrimming.CharacterEllipsis}:new Image{
-            Source=brand.Logo,Height=16,Width=Math.Max(14,Math.Min(74,16*brand.Logo.Width/Math.Max(1,brand.Logo.Height))),Stretch=Stretch.Uniform};
+        if(brand.Logo==null){
+            var label=new TextBlock{Text=brand.Name,FontWeight=FontWeights.SemiBold,Foreground=Brushes.White,
+                MaxWidth=90,TextTrimming=TextTrimming.CharacterEllipsis};
+            if(followForeground)label.SetBinding(TextBlock.ForegroundProperty,new System.Windows.Data.Binding("Foreground"){Source=host});
+            host.Content=label;
+        }else{
+            double width=Math.Max(14,Math.Min(74,16*brand.Logo.Width/Math.Max(1,brand.Logo.Height)));
+            if(followForeground&&brand.Logo is DrawingImage){
+                // Catalog marks are monochrome geometry. OEM bitmap logos keep their colors.
+                var mark=new Border{Width=width,Height=16,OpacityMask=new ImageBrush(brand.Logo){Stretch=Stretch.Uniform}};
+                mark.SetBinding(Border.BackgroundProperty,new System.Windows.Data.Binding("Foreground"){Source=host});
+                host.Content=mark;
+            }else host.Content=new Image{Source=brand.Logo,Height=16,Width=width,Stretch=Stretch.Uniform};
+        }
         host.ToolTip=brand.Name;AutomationProperties.SetName(host,brand.Name);
     }
 }

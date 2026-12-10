@@ -109,7 +109,7 @@ internal sealed partial class ShellBars : Window {
     }
     readonly StackPanel row=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
     readonly TextBlock power=new TextBlock(),time=new TextBlock(),net=new TextBlock();
-    readonly TextBlock bottomWifi=new TextBlock{Opacity=.65,Padding=new Thickness(5,3,5,3),IsHitTestVisible=false,
+    readonly TextBlock bottomWifi=new TextBlock{Opacity=BottomInactiveOpacity,Padding=new Thickness(5,3,5,3),IsHitTestVisible=false,
         VerticalAlignment=VerticalAlignment.Center,ToolTip="Wi-Fi · 查看无线网络"};
     readonly TextBlock audio=new TextBlock(),bluetooth=new TextBlock();
     readonly Dictionary<string,AutomationElement> buttons=new Dictionary<string,AutomationElement>();
@@ -226,6 +226,7 @@ internal sealed partial class ShellBars : Window {
             else Panel(title,button);
         };
         bottomLabels.Add(text,button);
+        RegisterBottomInk(button,text==net?bottomWifi:text);
         return button;
     }
     internal bool AtBottom {get;private set;}
@@ -285,6 +286,7 @@ internal sealed partial class ShellBars : Window {
         frame.Padding=bottom?new Thickness(5,0,5,0):new Thickness(8,0,10,0);
         tabletBar.Margin=bottom?new Thickness(0):new Thickness(-8,0,-10,0);
         tabletBar.Effect=bottom?TextShadow():null;
+        SetBottomInkMode(bottom);
         ConfigureStatusMenu();
         time.TextAlignment=bottom?TextAlignment.Center:TextAlignment.Left;
         time.FontSize=bottom?12:13;
@@ -437,7 +439,8 @@ internal sealed partial class ShellBars : Window {
         brand.VerticalAlignment=VerticalAlignment.Center;brand.Background=Brushes.Transparent;brand.BorderThickness=new Thickness(0);
         brand.Resources["PanelHover"]=Brushes.Transparent;
         AutomationProperties.SetAutomationId(brand,"HardwareBrand");
-        left.Children.Add(brand);HardwareBrand.Show(brand);
+        RegisterBottomInk(brand,null);
+        left.Children.Add(brand);HardwareBrand.Show(brand,true);
         AutomationProperties.SetHelpText(brand,"点击切换平板桌面与普通桌面");
         foreach(string name in new[]{"应用","文件"}){
             var label=new TextBlock{Text=name,FontSize=13,Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Center};
@@ -457,6 +460,7 @@ internal sealed partial class ShellBars : Window {
             Style=new Style(typeof(Button)),Content=new Border{Background=Brushes.Transparent,Padding=new Thickness(5,3,5,3),Child=arrow},
             Template=new ControlTemplate(typeof(Button)){VisualTree=new FrameworkElementFactory(typeof(ContentPresenter))}};
         AutomationProperties.SetName(trayButton,"所有托盘图标");trayButton.Click+=(s,e)=>Overflow();
+        RegisterBottomInk(trayButton,arrow);
         row.Children.Add(trayButton);row.Children.Add(appIcons);
         var powerMenu=powerMenuButton=new Button();
         powerMenu.Style=new Style(typeof(Button));
@@ -465,9 +469,10 @@ internal sealed partial class ShellBars : Window {
             Padding=new Thickness(5,3,5,3),Background=Brushes.Transparent,Foreground=Brushes.White};
         powerMenu.Cursor=Cursors.Hand;powerMenu.ToolTip=PowerMenu.Title;
         AutomationProperties.SetName(powerMenu,PowerMenu.Title);
+        RegisterBottomInk(powerMenu,(TextBlock)powerMenu.Content);
         powerMenu.Click+=(s,e)=>Panel(PowerMenu.Title,powerMenu);
         row.Children.Add(powerMenu);
-        bottomWifi.Inlines.Add(WifiMark());
+        bottomWifi.Inlines.Add(WifiMark(bottomWifi));
         AddDevice(net,"Wi-Fi");
         bluetooth.Text="\uE702";AddDevice(bluetooth,"蓝牙设备");
         audio.Text="\uE767";AddDevice(audio,"声音输出");
@@ -480,6 +485,7 @@ internal sealed partial class ShellBars : Window {
         moreButton=new Button{Content=new TextBlock{Text="···",FontSize=16,Foreground=Brushes.White},Style=new Style(typeof(Button)),
             Template=cellTemplate,Height=36,Width=30,ToolTip="更多状态栏操作",VerticalAlignment=VerticalAlignment.Center,Cursor=Cursors.Hand};
         AutomationProperties.SetName(moreButton,"更多状态栏操作");
+        RegisterBottomInk(moreButton,(TextBlock)moreButton.Content);
         moreButton.Click+=(s,e)=>OpenStatusMore();
         bottomItems=new UIElement[]{StatusLabel(quickButton,"控制中心",30),StatusLabel(time,"日历",68),bottomDivider,
             trayButton,appIcons,StatusLabel(net,"控制中心",30),StatusLabel(bluetooth,"控制中心",30),
@@ -1094,18 +1100,20 @@ internal sealed partial class ShellBars : Window {
             var radio=radios.FirstOrDefault(r=>r.Kind==Windows.Devices.Radios.RadioKind.Bluetooth);
             if(radio!=null){
                 bool enabled=radio.State==Windows.Devices.Radios.RadioState.On;
-                bluetooth.Opacity=enabled?1:.55;
+                bluetoothOn=enabled;UpdateBluetoothOpacity();
                 status=enabled?"蓝牙已开启":"蓝牙已关闭";
                 bluetooth.ToolTip=status+" · 打开控制中心";
             }else status="未检测到蓝牙适配器";
         }catch(Exception){bluetooth.ToolTip="蓝牙设备 · 控制中心";}
         finally{bottomLabels[bluetooth].ToolTip=status+" · 查看蓝牙设备";readingRadio=false;}
     }
-    static System.Windows.Documents.InlineUIContainer WifiMark(){
+    static System.Windows.Documents.InlineUIContainer WifiMark(TextBlock inkSource=null){
         var arcs=new System.Windows.Shapes.Path{
             Data=Geometry.Parse("M1,5 Q8,-0.5 15,5 M3.4,8 Q8,4 12.6,8 M5.8,11 Q8,9.1 10.2,11 M8,13.5 L8.1,13.5"),
             Stroke=Brushes.White,StrokeThickness=1.7,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
             Width=17,Height=16,IsHitTestVisible=false};
+        if(inkSource!=null)arcs.SetBinding(System.Windows.Shapes.Shape.StrokeProperty,
+            new System.Windows.Data.Binding("Foreground"){Source=inkSource});
         return new System.Windows.Documents.InlineUIContainer(arcs){BaselineAlignment=BaselineAlignment.Center};
     }
     async void RefreshDevices(){
@@ -1132,7 +1140,7 @@ internal sealed partial class ShellBars : Window {
                 networkGlyph=state.Item1;net.Inlines.Clear();
                 if(networkGlyph=="\uE701")net.Inlines.Add(WifiMark());else net.Text=networkGlyph;
             }
-            bottomWifi.Opacity=state.Item2?1:.58;
+            bottomWifi.Opacity=state.Item2?1:BottomInactiveOpacity;
             bottomWifi.ToolTip=state.Item3+" · 查看 Wi-Fi 网络";
             audio.Text=state.Item4;
         }finally{checkingDevices=false;}

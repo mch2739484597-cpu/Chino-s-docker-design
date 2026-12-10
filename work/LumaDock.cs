@@ -15,8 +15,8 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.3.1.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.3.1")]
+[assembly:System.Reflection.AssemblyFileVersion("2.3.2.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.3.2")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -944,9 +944,9 @@ internal sealed partial class Dock : Window {
             var zone=System.Drawing.Rectangle.FromLTRB((int)Math.Floor(status.Left*dpi.DpiScaleX),
                 (int)Math.Floor((bottom-status.Height)*dpi.DpiScaleY),(int)Math.Ceiling((status.Left+status.Width)*dpi.DpiScaleX),
                 (int)Math.Ceiling(bottom*dpi.DpiScaleY));
-            edge=zone.Contains(mouse)&&(mouse.Y>=zone.Bottom-3||mouse.X>=zone.Right-3);
+            edge=DockShelfOverlap.AtBottomEdge(mouse,screen)||zone.Contains(mouse)&&(mouse.Y>=zone.Bottom-3||mouse.X>=zone.Right-3);
             if(auto&&!filled)filled=statusOverlap.Occupied(Desktop.GetForegroundWindow(),ownPid,zone,
-                System.Windows.Forms.Screen.PrimaryScreen,(int)Math.Ceiling(8*dpi.DpiScaleY));
+                System.Windows.Forms.Screen.PrimaryScreen);
         }
         bool notice=island!=null&&island.ShowingNotice&&!fullscreen;
         if(edge||status.IsMouseOver||status.PanelOpen||launcher!=null||!BottomBar&&((island!=null&&island.IsMouseOver)||notice))keepBarUntil=now.AddMilliseconds(350);
@@ -982,7 +982,7 @@ internal sealed partial class Dock : Window {
         if(window.IsHitTestVisible==yield)window.IsHitTestVisible=!yield;
     }
     IntPtr fullscreenWindow;
-    bool atBottomEdge,previouslyTiled;
+    bool atBottomEdge,previouslyObstructed;
     readonly DockShelfOverlap shelfOverlap=new DockShelfOverlap();
     System.Drawing.Rectangle RestingShelfBounds(){
         if(baseWidth<=0||!IsVisible||PresentationSource.FromVisual(this)==null)return System.Drawing.Rectangle.Empty;
@@ -1017,6 +1017,7 @@ internal sealed partial class Dock : Window {
             screen.Top+34*VisualTreeHelper.GetDpi(this).DpiScaleY-2;
         var fullscreen=large&&DesktopIcons.Fullscreen(foreground)?foreground:IntPtr.Zero;
         UpdateBar(large,coversTop,fullscreen!=IntPtr.Zero,mouse,screen);
+        UpdateBottomContrast(lastApplication);
         // An app can enforce its own bounds or run at a higher integrity level.
         // Let the actual title buttons receive input while it occupies the reservation.
         bool overlap=upperEdge!=null?upperEdge.OverlapsBar(foreground):
@@ -1030,26 +1031,25 @@ internal sealed partial class Dock : Window {
             yieldBar&&(fullscreen!=IntPtr.Zero||!island.ShowingNotice));
         if(!Enabled(DockFeature.Dock)||status!=null&&status.CenterOpen)return;
         var restingShelf=RestingShelfBounds();
-        bool tiled=!large&&!restingShelf.IsEmpty&&shelfOverlap.Occupied(foreground,ownPid,restingShelf,
-            System.Windows.Forms.Screen.PrimaryScreen,(int)Math.Ceiling(8*VisualTreeHelper.GetDpi(this).DpiScaleY));
-        bool autoHideDock=large||tiled;
-        bool bottom=screen.Contains(mouse)&&mouse.Y>=screen.Bottom-2;
+        bool obstructed=!large&&!restingShelf.IsEmpty&&shelfOverlap.Occupied(foreground,ownPid,restingShelf,
+            System.Windows.Forms.Screen.PrimaryScreen);
+        bool autoHideDock=large||obstructed;
+        bool bottom=DockShelfOverlap.AtBottomEdge(mouse,screen);
         bool enteringFullscreen=fullscreen!=IntPtr.Zero&&fullscreen!=fullscreenWindow;
-        bool enteringTile=tiled&&!previouslyTiled;
-        previouslyTiled=tiled;
+        bool enteringOverlap=obstructed&&!previouslyObstructed;
+        previouslyObstructed=obstructed;
         if(fullscreenWindow!=fullscreen)RunLog.Event("display.fullscreen",fullscreen==IntPtr.Zero?"left":"entered");
         fullscreenWindow=fullscreen;
-        if((enteringTile||enteringFullscreen)&&!(status!=null&&status.TabletActive))keepDockUntil=DateTime.MinValue;
-        bool shelfEdge=bottom&&(!tiled||mouse.X>=restingShelf.Left&&mouse.X<restingShelf.Right);
-        bool reveal=shelfEdge&&((fullscreen==IntPtr.Zero&&!tiled)||(!enteringFullscreen&&!enteringTile&&(!atBottomEdge||!dockHidden)));
-        atBottomEdge=shelfEdge;
+        if((enteringOverlap||enteringFullscreen)&&!(status!=null&&status.TabletActive))keepDockUntil=DateTime.MinValue;
+        bool reveal=bottom&&(fullscreen==IntPtr.Zero||!enteringFullscreen&&(!atBottomEdge||!dockHidden));
+        atBottomEdge=bottom;
         if(reveal){
             keepDockUntil=DateTime.UtcNow.AddMilliseconds(420);
             // Another topmost app may have moved ahead of an already visible Dock.
             // Reassert its position only on an explicit reach into the bottom shelf.
             var midpoint=PointToScreen(new Point(ActualWidth/2,Height-26));
-            if(Math.Abs(mouse.X-midpoint.X)<baseWidth*VisualTreeHelper.GetDpi(this).DpiScaleX/2 &&
-               GetAncestor(WindowFromPoint(new System.Drawing.Point(mouse.X,(int)midpoint.Y)),2)!=new WindowInteropHelper(this).Handle)
+            int probeX=mouse.X>=restingShelf.Left&&mouse.X<restingShelf.Right?mouse.X:(int)midpoint.X;
+            if(GetAncestor(WindowFromPoint(new System.Drawing.Point(probeX,(int)midpoint.Y)),2)!=new WindowInteropHelper(this).Handle)
                 RaiseOverlay(this);
         }
         if(hoverPreview!=null){
@@ -1059,8 +1059,8 @@ internal sealed partial class Dock : Window {
                 hoverPreview.Tick(over,over==null?DockPreview.NoItems:over.Item.Members,over==null?null:over.PreviewIcon);
             }
         }
-        if(DateTime.UtcNow>=keepDockUntil&&!enteringFullscreen&&!enteringTile&&!dockHidden&&(IsMouseOver||hoverPreview!=null&&hoverPreview.Open||
-            autoHideDock&&GetAncestor(WindowFromPoint(mouse),2)==new WindowInteropHelper(this).Handle))
+        if(DateTime.UtcNow>=keepDockUntil&&!enteringFullscreen&&!enteringOverlap&&!dockHidden&&(IsMouseOver||hoverPreview!=null&&hoverPreview.Open||
+            autoHideDock&&(restingShelf.Contains(mouse)||GetAncestor(WindowFromPoint(mouse),2)==new WindowInteropHelper(this).Handle)))
             keepDockUntil=DateTime.UtcNow.AddMilliseconds(220);
         bool statusBusy=status!=null&&(status.IsEmbedded?status.PanelOpen:status.UsingNativeTray);
         bool hide=(status!=null&&status.Keyboard!=null&&status.Keyboard.Visible)||autoHideDock && pressedTile==null && overview==null && launcher==null && !statusBusy && !menuOpen && !(ContextMenu!=null&&ContextMenu.IsOpen) && DateTime.UtcNow>=keepDockUntil;
