@@ -52,10 +52,11 @@ internal sealed class MessageBanners : IDisposable {
     bool TabletBanner {get{return status!=null&&status.TabletActive;}}
     void PositionBanner(){
         if(visible==null)return;
-        double width=anchor.Width;
+        bool bottom=status!=null&&status.AtBottom;
+        double width=status!=null?SystemParameters.PrimaryScreenWidth:anchor.Width;
         visible.Width=Math.Min(TabletBanner?426:358,Math.Max(1,width-24));
-        visible.Left=anchor.Left+(TabletBanner?(width-visible.Width)/2:width-visible.Width-12);
-        visible.Top=Math.Max(0,anchor.Top+anchor.Height)+8;
+        visible.Left=(status!=null?0:anchor.Left)+(TabletBanner?(width-visible.Width)/2:width-visible.Width-12);
+        visible.Top=(bottom?0:Math.Min(anchor.Height,Math.Max(0,anchor.Top+anchor.Height)))+8;
     }
     void ModeChanged(){
         placement.SetTablet(TabletBanner);PositionBanner();
@@ -105,7 +106,7 @@ internal sealed class MessageBanners : IDisposable {
         this.anchor=anchor;host=HwndSource.FromHwnd(new WindowInteropHelper(anchor).Handle);
         placement=new NotificationPlacement(host.Handle);
         status=anchor as ShellBars;
-        if(status!=null){status.TabletModeChanged+=ModeChanged;ModeChanged();}
+        if(status!=null){status.TabletModeChanged+=ModeChanged;status.BarEdgeChanged+=PositionBanner;ModeChanged();}
         this.island=island;placement.SetIsland(island!=null);
         placement.OnPrivateCard=PrivateCard;placement.SetPrivate(!showDetails);
         Microsoft.Win32.SystemEvents.SessionSwitch+=SessionChanged;
@@ -929,5 +930,5 @@ internal sealed class MessageBanners : IDisposable {
         }
         return null;
     }
-    public void Dispose(){if(status!=null)status.TabletModeChanged-=ModeChanged;disposed=true;System.Threading.Interlocked.Exchange(ref stopTone[0],1);if(listenerSubscribed)try{UserNotificationListener.Current.NotificationChanged-=NotificationChanged;}catch(Exception){}placement.Dispose();Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;if(showHook!=IntPtr.Zero)UnhookWinEvent(showHook);if(nameHook!=IntPtr.Zero)UnhookWinEvent(nameHook);if(locationHook!=IntPtr.Zero)UnhookWinEvent(locationHook);if(destroyHook!=IntPtr.Zero)UnhookWinEvent(destroyHook);poll.Stop();queue.Clear();Dismiss();}
+    public void Dispose(){if(status!=null){status.TabletModeChanged-=ModeChanged;status.BarEdgeChanged-=PositionBanner;}disposed=true;System.Threading.Interlocked.Exchange(ref stopTone[0],1);if(listenerSubscribed)try{UserNotificationListener.Current.NotificationChanged-=NotificationChanged;}catch(Exception){}placement.Dispose();Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;if(showHook!=IntPtr.Zero)UnhookWinEvent(showHook);if(nameHook!=IntPtr.Zero)UnhookWinEvent(nameHook);if(locationHook!=IntPtr.Zero)UnhookWinEvent(locationHook);if(destroyHook!=IntPtr.Zero)UnhookWinEvent(destroyHook);poll.Stop();queue.Clear();Dismiss();}
 }

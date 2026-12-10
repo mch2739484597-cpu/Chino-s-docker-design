@@ -19,7 +19,15 @@ internal static class PowerMenu {
     internal static extern bool IsPwrHibernateAllowed();
 
     internal static Grid Create(bool canHibernate,Action<string,string> select,Action cancel){
-        var root=new Grid{Background=new SolidColorBrush(Color.FromArgb(145,14,21,34))};
+        return CreateLayout(canHibernate,select,cancel,false);
+    }
+
+    internal static Grid CreateCompact(bool canHibernate,Action<string,string> select,Action cancel){
+        return CreateLayout(canHibernate,select,cancel,true);
+    }
+
+    static Grid CreateLayout(bool canHibernate,Action<string,string> select,Action cancel,bool compact){
+        var root=new Grid{Background=compact?Brushes.Transparent:new SolidColorBrush(Color.FromArgb(145,14,21,34))};
         KeyboardNavigation.SetTabNavigation(root,KeyboardNavigationMode.Cycle);
         using(var stream=typeof(PowerMenu).Assembly.GetManifestResourceStream("PowerChoice.xaml"))
             root.Resources[typeof(Button)]=new Style(typeof(Button)){Setters={
@@ -43,17 +51,17 @@ internal static class PowerMenu {
             VerticalAlignment=VerticalAlignment.Center,Cursor=Cursors.Hand,ToolTip="取消"};
         AutomationProperties.SetName(close,"取消");close.Click+=(s,e)=>cancel();
         var group=new Grid();
-        group.RowDefinitions.Add(new RowDefinition{Height=new GridLength(86)});
+        group.RowDefinitions.Add(new RowDefinition{Height=new GridLength(compact?8:86)});
         group.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-        group.RowDefinitions.Add(new RowDefinition{Height=new GridLength(86)});
+        group.RowDefinitions.Add(new RowDefinition{Height=new GridLength(compact?56:86)});
         Grid.SetRow(items,1);group.Children.Add(items);
         Grid.SetRow(close,2);group.Children.Add(close);
-        root.Children.Add(new Viewbox{Child=group,Margin=new Thickness(16),Stretch=Stretch.Uniform,
+        root.Children.Add(new Viewbox{Child=group,Margin=new Thickness(compact?6:16),Stretch=Stretch.Uniform,
             StretchDirection=StretchDirection.DownOnly,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center});
         root.MouseLeftButtonUp+=(s,e)=>{if(e.OriginalSource==root)cancel();};
         root.Loaded+=(s,e)=>{
             close.Focus();
-            if(DockSettings.AnimationsEnabled)
+            if(!compact&&DockSettings.AnimationsEnabled)
                 root.AnimateAtDisplayRate(UIElement.OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(150)));
         };
         return root;

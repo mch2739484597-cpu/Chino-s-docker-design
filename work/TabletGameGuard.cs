@@ -59,7 +59,7 @@ internal sealed partial class Dock {
         if(gameNotice)return;
         gameNotice=true;
         Dispatcher.BeginInvoke(new Action(()=>{
-            try{if(!closing&&status!=null&&status.TabletActive)MessageBox.Show(status,TabletGameMessage,"平板模式",MessageBoxButton.OK,MessageBoxImage.Information);}
+            try{if(!closing&&status!=null&&status.TabletActive)MessageBox.Show(status.HostWindow,TabletGameMessage,"平板模式",MessageBoxButton.OK,MessageBoxImage.Information);}
             finally{gameNotice=false;}
         }));
     }

@@ -44,7 +44,7 @@ internal static class Frost {
         window.IsHitTestVisible=false;
         zoom.AnimateAtDisplayRate(ScaleTransform.ScaleXProperty,new DoubleAnimation(zoom.ScaleX,.96,duration){EasingFunction=ease});
         zoom.AnimateAtDisplayRate(ScaleTransform.ScaleYProperty,new DoubleAnimation(zoom.ScaleY,.96,duration){EasingFunction=ease});
-        shift.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(shift.Y,grid==null?16:-9,duration){EasingFunction=ease});
+        shift.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(shift.Y,frame.RenderTransformOrigin.Y==1?16:-9,duration){EasingFunction=ease});
         frame.AnimateAtDisplayRate(UIElement.OpacityProperty,fade);
     }
 }

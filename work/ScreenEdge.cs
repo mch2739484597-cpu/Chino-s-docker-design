@@ -46,6 +46,7 @@ internal sealed class ScreenEdge : IDisposable {
     readonly uint restart=RegisterWindowMessage("TaskbarCreated");
     bool registered,pending,disposed;
     Desktop.Rect reserved;
+    int thickness;
     delegate void MoveEvent(IntPtr hook,uint kind,IntPtr h,int obj,int child,uint thread,uint time);
     [DllImport("user32.dll")]static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr module,MoveEvent cb,uint pid,uint thread,uint flags);
     [DllImport("user32.dll")]static extern bool UnhookWinEvent(IntPtr hook);
@@ -66,10 +67,7 @@ internal sealed class ScreenEdge : IDisposable {
                (Desktop.GetWindowLong(h,-20)&(0x80|0x08000000))==0;
     }
     internal bool OverlapsBar(IntPtr h){
-        if(!ApplicationOnBarMonitor(h))return false;
-        var bar=reserved;
-        if((!registered||bar.Bottom<=bar.Top||modeSettling)&&!Desktop.GetWindowRect(source.Handle,out bar))return false;
-        return Intersects(h,bar);
+        return OverlapsUnreservedBar(h,source.Handle);
     }
     internal static bool OverlapsUnreservedBar(IntPtr h,IntPtr barWindow){
         Desktop.Rect bar;
@@ -126,7 +124,7 @@ internal sealed class ScreenEdge : IDisposable {
     }
     internal void Align(){
         Desktop.Rect actual;
-        if(!top||disposed||!registered||Desktop.IsIconic(source.Handle)||
+        if(disposed||!registered||Desktop.IsIconic(source.Handle)||
            !Desktop.GetWindowRect(source.Handle,out actual))return;
         if(modeSettling){
             var front=Desktop.GetForegroundWindow();
@@ -136,15 +134,18 @@ internal sealed class ScreenEdge : IDisposable {
             if(unchecked((uint)(Environment.TickCount-modeChanged))<600)return;
             modeSettling=false;Layout();return;
         }
+        var scale=source.CompositionTarget.TransformToDevice;
+        if(thickness!=(int)Math.Ceiling(window.Height*scale.M22)){Layout();return;}
         if(reserved.Bottom<=reserved.Top)return;
-        ProtectCaption(Desktop.GetForegroundWindow());
+        if(top)ProtectCaption(Desktop.GetForegroundWindow());
         if(actual.Left!=reserved.Left||actual.Top!=reserved.Top||actual.Right!=reserved.Right||actual.Bottom!=reserved.Bottom)
             SetWindowPos(source.Handle,IntPtr.Zero,reserved.Left,reserved.Top,reserved.Right-reserved.Left,reserved.Bottom-reserved.Top,0x214);
     }
     const int Changed=0x812B;
     Data DataFor(){return new Data{Size=(uint)Marshal.SizeOf(typeof(Data)),Handle=source.Handle,Edge=top?1u:3u,Callback=Changed};}
     public ScreenEdge(Window w,bool top){
-        window=w;this.top=top;source=HwndSource.FromHwnd(new WindowInteropHelper(w).EnsureHandle());source.AddHook(Message);Register();
+        window=w;this.top=top;
+        source=HwndSource.FromHwnd(new WindowInteropHelper(w).EnsureHandle());source.AddHook(Message);Register();
         if(top){moveCallback=MoveChanged;moveHook=SetWinEventHook(10,11,IntPtr.Zero,moveCallback,0,0,2);}
     }
     void Register(){var d=DataFor();registered=SHAppBarMessage(0,ref d)!=UIntPtr.Zero;if(registered)Layout();}
@@ -156,18 +157,21 @@ internal sealed class ScreenEdge : IDisposable {
         }
         var bounds=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
         var scale=source.CompositionTarget.TransformToDevice;
-        int thickness=(int)Math.Ceiling((top?34:76)*scale.M22);
+        thickness=(int)Math.Ceiling(window.Height*scale.M22);
         var d=DataFor();d.Rect=new Desktop.Rect{Left=bounds.Left,Right=bounds.Right,Top=top?bounds.Top:bounds.Bottom-thickness,Bottom=top?bounds.Top+thickness:bounds.Bottom};
         SHAppBarMessage(2,ref d);
         if(top)d.Rect.Bottom=d.Rect.Top+thickness;
         else d.Rect.Top=d.Rect.Bottom-thickness;
         SHAppBarMessage(3,ref d);
-        if(top){
-            reserved=d.Rect;
-            window.Left=d.Rect.Left/scale.M11;window.Top=d.Rect.Top/scale.M22;
-            window.Width=(d.Rect.Right-d.Rect.Left)/scale.M11;window.Height=(d.Rect.Bottom-d.Rect.Top)/scale.M22;
-            Align();
+        reserved=d.Rect;
+        if(!top){
+            int width=Math.Min(reserved.Right-reserved.Left,(int)Math.Round(560*scale.M11));
+            reserved.Left+=(reserved.Right-reserved.Left-width)/2;
+            reserved.Right=reserved.Left+width;
         }
+        window.Left=reserved.Left/scale.M11;window.Top=reserved.Top/scale.M22;
+        window.Width=(reserved.Right-reserved.Left)/scale.M11;
+        Align();
     }
     IntPtr Message(IntPtr h,int msg,IntPtr wp,IntPtr lp,ref bool handled){
         if((uint)msg==restart){registered=false;window.Dispatcher.BeginInvoke(new Action(()=>{if(!disposed)Register();}));}

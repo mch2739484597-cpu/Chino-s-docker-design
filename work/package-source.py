@@ -33,7 +33,7 @@ patterns = [
     "work/BrandMarks.xml", "work/Chino Docker design.ico", "work/LumaDock.iss",
     "work/build.ps1", "work/build-genie.ps1", "work/package-release.ps1", "work/package-source.py",
     "work/helper/*.cs", "work/helper/ShortcutBlank.ico", "work/tour/tour*.png",
-    "work/tests/*.cs", "work/tests/*.ps1",
+    "work/tests/*.cs", "work/tests/*.ps1", "work/gesture-check.txt",
     "outputs/Chino Docker design 使用说明.html", "outputs/Chino Docker design 功能导览.html",
 ]
 files = set()

@@ -15,6 +15,7 @@ internal sealed class TabletHomeEdge : Window {
     [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
     readonly ForegroundEvent foregroundEvent;
     readonly Border center;
+    readonly Grid gestureArea;
     readonly Action returnHome;
     DateTime guardUntil,lastDismissal;
     bool capturedGesture,completedGesture,homeAfterStart;
@@ -54,7 +55,8 @@ internal sealed class TabletHomeEdge : Window {
             Effect=new System.Windows.Media.Effects.DropShadowEffect{BlurRadius=4,ShadowDepth=1}};
         var hit=new SolidColorBrush(Color.FromArgb(1,0,0,0));
         center=new Border{Width=200,Background=hit,HorizontalAlignment=HorizontalAlignment.Center,Child=indicator};
-        Content=new Grid{Children={new Border{Height=8,VerticalAlignment=VerticalAlignment.Bottom,Background=hit},center}};
+        var edgeStrip=new Border{Height=8,VerticalAlignment=VerticalAlignment.Bottom,Background=hit};
+        gestureArea=new Grid{Children={edgeStrip,center}};Content=gestureArea;
         IntPtr hook=IntPtr.Zero;
         foregroundEvent=(h,evt,w,obj,child,thread,time)=>{
             if(IsVisible&&w==Desktop.GetForegroundWindow())Dispatcher.BeginInvoke(new Action(CheckStart));
@@ -98,6 +100,18 @@ internal sealed class TabletHomeEdge : Window {
             Point end=e.GetPosition(this);ReleaseMouseCapture();finish(end);
         };
     }
+    internal void LeaveStatusBarClear(ShellBars bar){
+        // Both windows can be topmost. Cut the shared pixels out of the home gesture
+        // surface so taps and upward swipes starting on the status bar reach its controls.
+        var area=new Rect(0,0,Width,Height);
+        var shared=bar.AtBottom?bar.VisibleBarBounds:Rect.Empty;
+        if(!shared.IsEmpty){shared.Offset(-Left,-Top);shared.Intersect(area);}
+        if(shared==lastShared&&area==lastArea)return;
+        lastArea=area;lastShared=shared;
+        gestureArea.Clip=shared.IsEmpty?null:new CombinedGeometry(GeometryCombineMode.Exclude,
+            new RectangleGeometry(area),new RectangleGeometry(shared));
+    }
+    Rect lastShared=Rect.Empty,lastArea=Rect.Empty;
     internal void Align(){
         Width=SystemParameters.PrimaryScreenWidth;Left=0;
         Top=SystemParameters.PrimaryScreenHeight-Height;

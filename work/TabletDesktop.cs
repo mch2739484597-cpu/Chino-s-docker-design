@@ -58,6 +58,7 @@ internal sealed class TabletDesktop : IDisposable {
         });
     }
     readonly Action<bool> center;
+    internal bool StatusBarAtBottom;
     List<CatalogApp> items=new List<CatalogApp>();
     readonly Dictionary<string,ImageSource> icons=new Dictionary<string,ImageSource>(StringComparer.OrdinalIgnoreCase);
     int page,pages=1,generation,iconPixels;
@@ -173,7 +174,9 @@ internal sealed class TabletDesktop : IDisposable {
         if(!start.HasValue)return false;
         var delta=p-start.Value;
         if(delta.Length>=12)moved=true;
-        if(!dragging&&start.Value.Y<=65&&delta.Y>=34&&delta.Y>Math.Abs(delta.X)){
+        bool edge=StatusBarAtBottom?start.Value.Y>=root.ActualHeight-65:start.Value.Y<=65;
+        double inward=StatusBarAtBottom?-delta.Y:delta.Y;
+        if(!dragging&&edge&&inward>=34&&inward>Math.Abs(delta.X)){
             bool right=start.Value.X>root.ActualWidth/2;
             start=null;ReleaseContact();if(Mouse.Captured!=null)Mouse.Capture(null);
             center(right);return true;

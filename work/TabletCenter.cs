@@ -16,11 +16,14 @@ internal sealed class TabletCenter : Window {
     readonly bool controls;
     ImageSource frostedScene;
     double statusHeight;
+    bool fromBottom;
+    int Outward {get{return fromBottom?1:-1;}}
     readonly DispatcherTimer tick=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(650)};
     readonly StackPanel cards=new StackPanel();
     readonly MessageBanners messages;
     readonly TextBlock date=Text("",22),clock=Text("",84);
     readonly Button clear;
+    readonly Button handle;
     readonly TranslateTransform panelSlide=new TranslateTransform();
     FrameworkElement sheet;
     bool dismissing;
@@ -45,16 +48,27 @@ internal sealed class TabletCenter : Window {
             double w=center.canvas.ActualWidth,h=center.canvas.ActualHeight+center.statusHeight;
             if(w<1||h<1)return;
             var origin=tile.TranslatePoint(new Point(),center.canvas);
-            var region=new Rect(origin.X/w,(origin.Y+center.statusHeight)/h,tile.ActualWidth/w,tile.ActualHeight/h);
+            var region=new Rect(origin.X/w,(origin.Y+center.Top)/h,tile.ActualWidth/w,tile.ActualHeight/h);
             if(sample.ImageSource!=center.frostedScene)sample.ImageSource=center.frostedScene;
             if(sample.Viewbox!=region)sample.Viewbox=region;
             if(tile.Background!=sample)tile.Background=sample;
         };
         return tile;
     }
-    internal void AttachDesktop(TabletDesktop desktop,double barHeight){
-        statusHeight=barHeight;Left=Owner==null?0:Owner.Left;Top=barHeight;
-        Height=SystemParameters.PrimaryScreenHeight-barHeight;
+    internal void AttachDesktop(TabletDesktop desktop,ShellBars bar){
+        fromBottom=bar.AtBottom;
+        double screenHeight=SystemParameters.PrimaryScreenHeight;
+        Left=0;
+        var bounds=bar.VisibleBarBounds;
+        Top=fromBottom?0:bounds.IsEmpty?0:Math.Max(0,bounds.Bottom);
+        Height=Math.Max(1,fromBottom&&!bounds.IsEmpty?Math.Min(screenHeight,bounds.Top):screenHeight-Top);
+        statusHeight=screenHeight-Height;
+        if(fromBottom){
+            handle.VerticalAlignment=VerticalAlignment.Top;
+            var margin=sheet.Margin;sheet.Margin=new Thickness(margin.Left,margin.Bottom,margin.Right,margin.Top);
+            if(controls)sheet.VerticalAlignment=VerticalAlignment.Bottom;
+            if(DockSettings.AnimationsEnabled)panelSlide.Y=controls?42:66;
+        }
         if(controls){
             // DWM composites the actual windows beneath this overlay on each frame.
             canvas.Background=Gradient(Color.FromArgb(67,12,15,22),Color.FromArgb(121,12,15,22),0);
@@ -62,9 +76,9 @@ internal sealed class TabletCenter : Window {
             return;
         }
         var background=desktop.Wallpaper;
-        var scene=new Grid{Margin=new Thickness(0,-barHeight,0,0),Background=background,IsHitTestVisible=false};
+        var scene=new Grid{Margin=new Thickness(0,-Top,0,-(statusHeight-Top)),Background=background,IsHitTestVisible=false};
         // Render a small blurred copy once per pull-down. Labels and glyphs stay at monitor DPI.
-        int w=Math.Max(1,(int)(Width/5)),h=Math.Max(1,(int)((Height+barHeight)/5));
+        int w=Math.Max(1,(int)(Width/5)),h=Math.Max(1,(int)(screenHeight/5));
         var outline=new Border{Background=background,Effect=new BlurEffect{Radius=5}};
         var extent=new Rect(-8,-8,w+16,h+16);
         outline.Measure(extent.Size);outline.Arrange(extent);
@@ -112,21 +126,21 @@ internal sealed class TabletCenter : Window {
             main.Children.Add(notifications);
             tick.Tick+=(s,e)=>UpdateNotices();UpdateNotices();tick.Start();
         }
-        var handle=TabletDesktop.Button("收起",DismissPanel);handle.HorizontalAlignment=HorizontalAlignment.Center;handle.VerticalAlignment=VerticalAlignment.Bottom;
+        handle=TabletDesktop.Button("收起",DismissPanel);handle.HorizontalAlignment=HorizontalAlignment.Center;handle.VerticalAlignment=VerticalAlignment.Bottom;
         handle.Width=190;handle.Height=46;handle.Content=new Border{Width=140,Height=5,CornerRadius=new CornerRadius(3),Background=Brushes.White};
         double? handleY=null;
         double grabY=0;
         handle.PreviewMouseLeftButtonDown+=(s,e)=>{handleY=e.GetPosition(canvas).Y;grabY=panelSlide.Y;};
         handle.PreviewMouseMove+=(s,e)=>{
             if(dismissing||!handleY.HasValue||!handle.IsMouseCaptured||e.LeftButton!=MouseButtonState.Pressed)return;
-            double distance=Math.Max(0,handleY.Value-e.GetPosition(canvas).Y);
+            double distance=Math.Max(0,Outward*(e.GetPosition(canvas).Y-handleY.Value));
             if(distance<6)return;
-            panelSlide.BeginAnimation(TranslateTransform.YProperty,null);panelSlide.Y=grabY-Math.Min(150,distance*.62);
+            panelSlide.BeginAnimation(TranslateTransform.YProperty,null);panelSlide.Y=grabY+Outward*Math.Min(150,distance*.62);
             canvas.BeginAnimation(UIElement.OpacityProperty,null);canvas.Opacity=Math.Max(.45,1-distance/420);
         };
         handle.PreviewMouseLeftButtonUp+=(s,e)=>{
             if(!handleY.HasValue)return;
-            double distance=handleY.Value-e.GetPosition(canvas).Y;handleY=null;
+            double distance=Outward*(e.GetPosition(canvas).Y-handleY.Value);handleY=null;
             if(distance>32){e.Handled=true;handle.ReleaseMouseCapture();DismissPanel();}
             else if(distance>6){e.Handled=true;handle.ReleaseMouseCapture();SettlePanel();}
         };
@@ -145,7 +159,7 @@ internal sealed class TabletCenter : Window {
     void DismissPanel(){
         if(dismissing||!IsVisible)return;
         dismissing=true;canvas.IsHitTestVisible=false;
-        TabletMotion.Move(panelSlide,TranslateTransform.YProperty,panelSlide.Y,Math.Min(-36,panelSlide.Y-18),165);
+        TabletMotion.Move(panelSlide,TranslateTransform.YProperty,panelSlide.Y,Outward*Math.Max(36,Outward*panelSlide.Y+18),165);
         TabletMotion.Move(canvas,UIElement.OpacityProperty,canvas.Opacity,0,165,()=>{if(IsVisible)Close();});
     }
     void BuildControls(){

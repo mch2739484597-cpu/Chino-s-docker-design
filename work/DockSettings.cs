@@ -6,7 +6,7 @@ using System.Windows.Media;
 using Microsoft.Win32;
 
 [Flags]
-internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, IslandNotifications=512, All=Dock|Motion|Island|Bar }
+internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, IslandNotifications=512, BottomBar=1024, All=Dock|Motion|Island|Bar }
 
 internal sealed class DockSettings : Window {
     internal static bool FollowWindowsMotion;
@@ -53,15 +53,27 @@ internal sealed class DockSettings : Window {
             Tuple.Create(DockFeature.Dock,"Dock 栏","固定应用、窗口预览和开始菜单。关闭后显示 Windows 任务栏。"),
             Tuple.Create(DockFeature.Motion,"最小化动画","窗口收向图标，打开和还原时展开。关闭后使用系统动画。"),
             Tuple.Create(DockFeature.Island,"灵动岛","在屏幕顶部查看歌曲、播放进度和媒体控制。"),
-            Tuple.Create(DockFeature.Bar,"顶部栏","显示控制中心、通知区域、日历和状态图标。"),
-            Tuple.Create(DockFeature.AutoHideBar,"最大化时自动隐藏顶栏","让窗口占满顶部。将鼠标移到屏幕上边缘即可展开顶栏。"),
-            Tuple.Create(DockFeature.MatchCaption,"顶栏跟随应用颜色","使用最上层最大化或全屏窗口的标题栏颜色。回到桌面时跟随壁纸。"),
+            Tuple.Create(DockFeature.Bar,"状态栏","显示控制中心、通知区域、日历和电源。"),
+            Tuple.Create(DockFeature.AutoHideBar,"最大化时自动隐藏状态栏","将指针移到状态栏所在的屏幕边缘即可再次展开。"),
+            Tuple.Create(DockFeature.MatchCaption,"状态栏跟随应用颜色","使用最上层最大化或全屏窗口的标题栏颜色。回到桌面时跟随壁纸。"),
             Tuple.Create(DockFeature.HideShortcutArrows,"运行时隐藏快捷方式小箭头","隐藏桌面和 Dock 中快捷方式左下角的小箭头。关闭开关或退出软件即可恢复，下次启动记住你的选择。"),
             Tuple.Create(DockFeature.FollowWindowsMotion,"动画跟随 Windows","开启后，Windows 关闭动画时，Dock 也会减少动画。")}){
             var flag=entry.Item1;
             Row(entry.Item2,entry.Item3,(value&flag)!=0,on=>{
                 var next=on?value|flag:value&~flag;apply(next);value=next;
             });
+            if(flag==DockFeature.Bar){
+                var edge=Choices("状态栏位置",new[]{"屏幕顶部","屏幕底部（合并到 Dock）"});
+                edge.SelectedIndex=(value&DockFeature.BottomBar)!=0?1:0;
+                var barRow=new DockPanel{Margin=new Thickness(10,6,10,6)};
+                DockPanel.SetDock(edge,System.Windows.Controls.Dock.Right);barRow.Children.Add(edge);
+                barRow.Children.Add(new TextBlock{Text="状态栏位置",FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+                rows.Children.Add(barRow);
+                edge.SelectionChanged+=(s,e)=>{
+                    var next=edge.SelectedIndex==1?value|DockFeature.BottomBar:value&~DockFeature.BottomBar;
+                    apply(next);value=next;
+                };
+            }
         }
         AddWindowAccentSetting();
         Section("消息通知");
@@ -71,7 +83,7 @@ internal sealed class DockSettings : Window {
         DockPanel.SetDock(position,System.Windows.Controls.Dock.Right);noticeRow.Children.Add(position);
         noticeRow.Children.Add(new TextBlock{Text="通知显示位置",FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
         rows.Children.Add(noticeRow);
-        rows.Children.Add(Hint("选择灵动岛后，点击岛上的消息即可打开来源应用。关闭灵动岛时，通知会转到已启用的顶部栏。"));
+        rows.Children.Add(Hint("选择灵动岛后，点击岛上的消息即可打开来源应用。关闭灵动岛时，通知会转到已启用的状态栏。"));
         position.SelectionChanged+=(s,e)=>{
             var next=position.SelectedIndex==1?value|DockFeature.IslandNotifications:value&~DockFeature.IslandNotifications;
             apply(next);value=next;

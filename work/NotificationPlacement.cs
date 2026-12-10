@@ -144,7 +144,7 @@ internal sealed class NotificationPlacement : IDisposable {
             int y;
             if(!offsets.TryGetValue(screen.DeviceName,out y)){
                 y=area.Top;Desktop.Rect b;
-                if(Desktop.GetWindowRect(bar,out b)&&b.Right>area.Left&&b.Left<area.Right&&b.Top<area.Top+100&&b.Bottom>y)y=b.Bottom;
+                if(Desktop.IsWindowVisible(bar)&&Desktop.GetWindowRect(bar,out b)&&b.Right>area.Left&&b.Left<area.Right&&b.Top<area.Top+100&&b.Bottom>y)y=b.Bottom;
                 y+=gap;
             }
             int height=r.Bottom-r.Top;

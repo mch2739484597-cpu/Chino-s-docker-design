@@ -72,14 +72,20 @@ internal sealed class QuickControls : DockPanel {
     }
     readonly PanelAppearance appearance;
     public QuickControls(Window window):this(window,PanelAppearance.Read(GlassPanel.ControlCenter)){}
-    internal QuickControls(Window window,PanelAppearance appearance){
+    internal enum StartPage { Home,Wifi,Bluetooth,Sound }
+    internal QuickControls(Window window,PanelAppearance appearance,StartPage first=StartPage.Home){
         this.window=window;this.appearance=appearance;Children.Add(pages);
         ApplyPalette(PanelGlass.DockTint);
         PanelGlass.DockTintChanged+=ApplyPalette;
         pages.SizeChanged+=(s,e)=>ArrangeSlide((double)GetValue(SlideFractionProperty));
         audioPoll.Tick+=(s,e)=>{if(syncAudio!=null)syncAudio();};
         window.Closed+=(s,e)=>{page++;audioPoll.Stop();PanelGlass.DockTintChanged-=ApplyPalette;};
-        Home();
+        switch(first){
+            case StartPage.Wifi:Wifi();break;
+            case StartPage.Bluetooth:Bluetooth();break;
+            case StartPage.Sound:Sound();break;
+            default:Home();break;
+        }
     }
     static double Luminance(Color color){return .2126*color.ScR+.7152*color.ScG+.0722*color.ScB;}
     void ApplyPalette(Color tint){
@@ -102,7 +108,7 @@ internal sealed class QuickControls : DockPanel {
     }
     int Begin(string name){
         audioPoll.Stop();syncAudio=null;
-        bool isHome=name=="控制中心",change=name!=current;
+        bool isHome=name=="控制中心",change=current!=null&&name!=current;
         var view=new DockPanel();
         var head=new DockPanel{Margin=new Thickness(0,0,0,9)};
         if(!isHome){
@@ -124,7 +130,7 @@ internal sealed class QuickControls : DockPanel {
             detail=view;detail.RenderTransform=slide;pages.Children.Add(detail);
         }
         current=name;int ticket=++page;
-        home.IsHitTestVisible=isHome;if(detail!=null)detail.IsHitTestVisible=!isHome;
+        if(home!=null)home.IsHitTestVisible=isHome;if(detail!=null)detail.IsHitTestVisible=!isHome;
         double to=isHome?1:0;
         if(detail!=null&&change&&DockSettings.AnimationsEnabled){
             var motion=new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(280*Math.Abs(to-from))){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseInOut}};
@@ -262,6 +268,28 @@ internal sealed class QuickControls : DockPanel {
         s.PreviewMouseLeftButtonUp+=(sender,e)=>{if(s.IsMouseCaptured){seek(e.GetPosition(s));s.ReleaseMouseCapture();e.Handled=true;}};
         AutomationProperties.SetName(s,name);return s;
     }
+    void ToggleMute(){
+        try{AudioStatus.ToggleMute();syncAudio();}catch(Exception){Note("音频设备不可用");}
+    }
+    DockPanel VolumeLine(Slider volume,Button mute){
+        var line=new DockPanel{Margin=new Thickness(0,3,0,2)};
+        SetDock(mute,System.Windows.Controls.Dock.Left);line.Children.Add(mute);line.Children.Add(volume);
+        bool syncing=false;
+        syncAudio=()=>{
+            if(volume.IsMouseCaptured||volume.AreAnyTouchesCaptured)return;
+            try{
+                syncing=true;bool silent;int level=AudioStatus.ReadLevel(out silent);
+                volume.Value=silent?0:level;
+                string label=silent?"取消静音":"静音";mute.Content=label;AutomationProperties.SetName(mute,label);
+                SetActive(mute,silent);volume.IsEnabled=true;mute.IsEnabled=true;
+            }catch(Exception){SetActive(mute,false);volume.IsEnabled=false;mute.IsEnabled=false;}finally{syncing=false;}
+        };
+        syncAudio();audioPoll.Start();
+        volume.ValueChanged+=(s,e)=>{if(!syncing)try{
+            AudioStatus.SetLevel(e.NewValue);string label=e.NewValue==0?"取消静音":"静音";mute.Content=label;AutomationProperties.SetName(mute,label);SetActive(mute,e.NewValue==0);
+        }catch(Exception){volume.IsEnabled=false;}};
+        return line;
+    }
     void Home(){
         int ticket=Begin("控制中心");
         var tablet=window as TabletCenter;
@@ -278,23 +306,9 @@ internal sealed class QuickControls : DockPanel {
         var output=ActionButton("声音输出    ›",Sound);
         if(tablet==null)list.Children.Add(output);else tools.Children.Add(output);
         var volume=LevelSlider("音量");
-        var mute=ActionButton("静音",()=>{try{AudioStatus.ToggleMute();syncAudio();}catch(Exception){Note("音频设备不可用");}});
-        var line=new DockPanel{Margin=new Thickness(0,3,0,2)};SetDock(mute,System.Windows.Controls.Dock.Left);line.Children.Add(mute);line.Children.Add(volume);
+        var mute=ActionButton("静音",ToggleMute);
+        var line=VolumeLine(volume,mute);
         if(tablet==null)list.Children.Add(line);
-        bool syncing=false;
-        syncAudio=()=>{
-            if(volume.IsMouseCaptured||volume.AreAnyTouchesCaptured)return;
-            try{
-                syncing=true;bool silent;int level=AudioStatus.ReadLevel(out silent);
-                volume.Value=silent?0:level;
-                string label=silent?"取消静音":"静音";mute.Content=label;AutomationProperties.SetName(mute,label);
-                SetActive(mute,silent);volume.IsEnabled=true;mute.IsEnabled=true;
-            }catch(Exception){SetActive(mute,false);volume.IsEnabled=false;mute.IsEnabled=false;}finally{syncing=false;}
-        };
-        syncAudio();audioPoll.Start();
-        volume.ValueChanged+=(s,e)=>{if(!syncing)try{
-            AudioStatus.SetLevel(e.NewValue);string label=e.NewValue==0?"取消静音":"静音";mute.Content=label;AutomationProperties.SetName(mute,label);SetActive(mute,e.NewValue==0);
-        }catch(Exception){volume.IsEnabled=false;}};
         var brightness=new DockPanel{Margin=new Thickness(0,2,0,1)};
         var display=ActionButton(tablet==null?"亮度":"显示设置",()=>Settings("ms-settings:display"));SetDock(display,System.Windows.Controls.Dock.Left);brightness.Children.Add(display);
         var slider=LevelSlider("亮度");slider.IsEnabled=false;brightness.Children.Add(slider);if(tablet==null)list.Children.Add(brightness);
@@ -405,7 +419,9 @@ internal sealed class QuickControls : DockPanel {
         }catch(Exception){slider.ToolTip="显示器未接受亮度调整";}finally{writingBrightness=false;}
     }
     async void Sound(){
-        int ticket=Begin("声音输出");list.Children.Add(ActionButton("更多声音设置",()=>Settings("ms-settings:sound")));
+        int ticket=Begin("声音输出");
+        list.Children.Add(VolumeLine(LevelSlider("音量"),ActionButton("静音",ToggleMute)));
+        list.Children.Add(ActionButton("更多声音设置",()=>Settings("ms-settings:sound")));
         try{
             var devices=await Task.Run(()=>AudioStatus.Outputs());if(ticket!=page)return;
             foreach(var item in devices){

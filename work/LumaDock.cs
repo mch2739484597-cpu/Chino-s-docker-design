@@ -15,8 +15,8 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.3.0.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.3.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.3.1.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.3.1")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -69,7 +69,16 @@ internal sealed partial class Dock : Window {
         }
     }
     readonly StackPanel row=new StackPanel {Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Bottom};
+    readonly Grid dockFace=new Grid{HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Bottom};
+    readonly Grid appSlot=new Grid();
+    readonly Grid statusSlot=new Grid{Height=44,VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent,Visibility=Visibility.Collapsed};
+    readonly Border statusDivider=new Border{Width=1,Height=30,Margin=new Thickness(7,0,7,0),VerticalAlignment=VerticalAlignment.Center,
+        Background=Brush("#80FFFFFF"),Visibility=Visibility.Collapsed};
+    readonly List<Entry> overflowEntries=new List<Entry>();
+    bool dockStatusVisible,resetShelfWidth;
+    double appZoomRoom;
     readonly Border shelf=new Border();
+    internal FrameworkElement StatusBarBackdrop {get{return shelf;}}
     readonly ScaleTransform shelfScale=new ScaleTransform();
     readonly Image lens=new Image{Stretch=Stretch.Fill,IsHitTestVisible=false};
     readonly DispatcherTimer lensTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(4)};
@@ -415,7 +424,12 @@ internal sealed partial class Dock : Window {
         shelf.Child=lens;shelf.HorizontalAlignment=HorizontalAlignment.Center;
         shelf.RenderTransformOrigin=new Point(.5,1);shelf.RenderTransform=shelfScale;
         shelf.Margin=new Thickness(0,0,0,2); grid.Children.Add(shelf);
-        row.VerticalAlignment=VerticalAlignment.Bottom;row.HorizontalAlignment=HorizontalAlignment.Center; row.Margin=new Thickness(10,0,10,5); grid.Children.Add(row);
+        for(int i=0;i<3;i++)dockFace.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        row.HorizontalAlignment=HorizontalAlignment.Center;row.Margin=new Thickness(10,0,10,5);
+        appSlot.Children.Add(row);dockFace.Children.Add(appSlot);
+        Grid.SetColumn(statusDivider,1);dockFace.Children.Add(statusDivider);
+        Grid.SetColumn(statusSlot,2);dockFace.Children.Add(statusSlot);grid.Children.Add(dockFace);
+        appSlot.SizeChanged+=(s,e)=>ClipAppSlot();
         grid.RenderTransform=edgeSlide;Content=grid; AllowDrop=true;
         PreviewMouseLeftButtonUp+=ReleaseTile;
         PreviewMouseMove+=MovePressedTile;
@@ -492,6 +506,7 @@ internal sealed partial class Dock : Window {
         features=next;
         if(!preview&&guardReady)shortcutArrows.Enable(Enabled(DockFeature.HideShortcutArrows));
         DockSettings.FollowWindowsMotion=Enabled(DockFeature.FollowWindowsMotion);
+        if(status!=null&&((prior^next)&DockFeature.FollowWindowsMotion)!=0)status.RefreshBottomMotion();
         bool dock=Enabled(DockFeature.Dock),motion=Enabled(DockFeature.Motion),top=Enabled(DockFeature.Bar);
         if(desktopIcons!=null){desktopIcons.DockEnabled=dock;desktopIcons.EffectsEnabled=motion;desktopIcons.BarEnabled=top;}
         if(!motion||!dock)EndLaunch(opening);
@@ -501,7 +516,9 @@ internal sealed partial class Dock : Window {
             windowEvents.WindowMinimized=RememberMinimized;
         }
         if(dock&&desktopLayout!=null&&(first||(prior&DockFeature.Dock)==0))desktopLayout.CaptureBeforeDock();
-        bool barAreaChange=first||((prior^next)&(DockFeature.Bar|DockFeature.AutoHideBar))!=0;
+        bool merged=dock&&top&&Enabled(DockFeature.BottomBar);
+        bool barAreaChange=first||((prior^next)&(DockFeature.Bar|DockFeature.AutoHideBar|DockFeature.BottomBar))!=0||
+            (top&&Enabled(DockFeature.BottomBar)&&((prior^next)&DockFeature.Dock)!=0);
         if(!first&&barAreaChange&&dock&&desktopLayout!=null)desktopLayout.BeforeBarChange();
         bool islandNotices=Enabled(DockFeature.IslandNotifications)&&Enabled(DockFeature.Island);
         if(banners!=null&&((top&&status==null)||(!top&&(status!=null||!islandNotices)))){
@@ -512,6 +529,7 @@ internal sealed partial class Dock : Window {
             if(island!=null)island.Owner=null;
             if(banners!=null){banners.Dispose();banners=null;}
             if(upperEdge!=null){upperEdge.Dispose();upperEdge=null;}
+            if(status.IsEmbedded)status.SetDockHost(null,null);
             status.Dismiss();status.Close();status=null;
             if(volumeHud!=null)volumeHud.Close();
         }
@@ -525,21 +543,32 @@ internal sealed partial class Dock : Window {
             status.RevealTabletDock=()=>{
                 keepDockUntil=DateTime.UtcNow.AddSeconds(3);TrackEdge();RaiseOverlay(this);
             };
-            status.TabletMessages=()=>banners;status.Show();
+            status.TabletMessages=()=>banners;
+            // Notifications also use this service handle when all controls are hosted by the Dock.
+            new WindowInteropHelper(status).EnsureHandle();
         }
         if(banners!=null)banners.SetDetails(!Enabled(DockFeature.HideNotificationDetails));
-        if(top&&!preview){
-            if(Enabled(DockFeature.AutoHideBar)){
-                if(upperEdge!=null){upperEdge.Dispose();upperEdge=null;}
-            }else if(upperEdge==null){
-                status.BeginAnimation(Window.TopProperty,null);status.Top=0;barHidden=false;
-                upperEdge=new ScreenEdge(status,true);
+        if(barAreaChange)SetDockStatusVisible(merged);
+        if(top&&barAreaChange){
+            if(upperEdge!=null){upperEdge.Dispose();upperEdge=null;}
+            status.BeginAnimation(Window.TopProperty,null);
+            if(island!=null){island.BeginAnimation(Window.TopProperty,null);island.Top=3;}
+            barHidden=false;
+            if(!merged&&status.IsEmbedded)status.SetDockHost(null,null);
+            status.SetBarEdge(Enabled(DockFeature.BottomBar));
+            if(merged){
+                status.SetDockHost(statusSlot,this);
+            }else{
+                status.Opacity=1;status.IsHitTestVisible=true;
+                PlaceUnreservedBar(false,false);
+                if(!status.IsVisible)status.Show();
+                if(!preview&&!Enabled(DockFeature.AutoHideBar))upperEdge=new ScreenEdge(status,!status.AtBottom);
             }
             nextBarCheck=DateTime.MinValue;
         }
         if(Enabled(DockFeature.Island)){
             if(island==null){island=new Island();island.Show();}
-            island.Owner=status;if(lastTint.HasValue)island.Tint(lastTint.Value);
+            island.Owner=status!=null&&!status.AtBottom?status:null;if(lastTint.HasValue)island.Tint(lastTint.Value);
         }else if(island!=null){island.Close();island=null;}
         if(!preview&&(top||islandNotices)){
             if(banners==null)banners=new MessageBanners((Window)status??island,!Enabled(DockFeature.HideNotificationDetails),islandNotices?island:null);
@@ -567,6 +596,24 @@ internal sealed partial class Dock : Window {
         edgeTimer.IsEnabled=!preview&&(dock||top||motion||island!=null);
         refresh.IsEnabled=dock||top||island!=null;
         signature=null;UpdateDock();
+    }
+    void SetDockStatusVisible(bool visible){
+        if(dockStatusVisible==visible)return;
+        dockStatusVisible=visible;
+        resetShelfWidth=true;
+        statusSlot.Visibility=statusDivider.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+        dockFace.Height=visible?shelf.Height:Double.NaN;
+        dockFace.Margin=visible?new Thickness(0,0,0,shelf.Margin.Bottom):new Thickness(0);
+        // Running dots sit below the icon. Their seven DIPs should not shift the icon's visual centre.
+        row.VerticalAlignment=visible?VerticalAlignment.Center:VerticalAlignment.Bottom;
+        row.Margin=visible?new Thickness(0,7,0,0):new Thickness(10,0,10,5);
+        if(!visible)appSlot.Width=Double.NaN;
+        ClipAppSlot();
+        signature=null;
+    }
+    void ClipAppSlot(){
+        // Keep reorder and zoom transforms within the application side while allowing icons to rise above the glass.
+        appSlot.Clip=dockStatusVisible?new RectangleGeometry(new Rect(0,-Height,appSlot.ActualWidth,Height*3)):null;
     }
     void ShowSettings(){
         if(closing)return;
@@ -855,12 +902,33 @@ internal sealed partial class Dock : Window {
     DateTime nextBarCheck,keepBarUntil;
     IntPtr barApplication;
     Color? captionTint;
+    bool BottomBar {get{return status!=null&&status.AtBottom;}}
+    double UnreservedBottom(){
+        return replacesTaskbar?SystemParameters.PrimaryScreenHeight:SystemParameters.WorkArea.Bottom;
+    }
+    void PlaceUnreservedBar(bool hidden,bool animate){
+        var area=SystemParameters.WorkArea;
+        double width=BottomBar?Math.Min(560,area.Width):SystemParameters.PrimaryScreenWidth;
+        double left=BottomBar?area.Left+(area.Width-width)/2:0;
+        double y=BottomBar?(hidden?SystemParameters.PrimaryScreenHeight:UnreservedBottom()-status.Height):(hidden?-status.Height:0);
+        if(status.Width!=width)status.Width=width;
+        if(status.Left!=left)status.Left=left;
+        if((double)status.GetAnimationBaseValue(Window.TopProperty)!=y){
+            if(animate)SlideBar(status,y);
+            else{status.BeginAnimation(Window.TopProperty,null);status.Top=y;}
+        }
+    }
+    readonly DockShelfOverlap statusOverlap=new DockShelfOverlap();
     void UpdateBar(bool large,bool coversTop,bool fullscreen,System.Drawing.Point mouse,System.Drawing.Rectangle screen){
         if(status==null){
             if(island!=null){island.BeginAnimation(Window.TopProperty,null);island.Top=3;island.Topmost=island.ShowingNotice&&!fullscreen||large&&!coversTop;}
             barHidden=false;return;
         }
         status.UpdateTabletBar();
+        if(status.IsEmbedded){
+            if(island!=null)island.Topmost=!fullscreen&&(!coversTop||island.ShowingNotice);
+            return;
+        }
         bool auto=Enabled(DockFeature.AutoHideBar),match=Enabled(DockFeature.MatchCaption);
         var now=DateTime.UtcNow;
         if((auto||match)&&now>=nextBarCheck){
@@ -870,23 +938,33 @@ internal sealed partial class Dock : Window {
         }
         bool filled=(auto||match)?barApplication!=IntPtr.Zero:large;
         bool edge=screen.Contains(mouse)&&mouse.Y<=screen.Top+2;
+        if(BottomBar){
+            var dpi=VisualTreeHelper.GetDpi(status);
+            double bottom=auto?UnreservedBottom():status.Top+status.Height;
+            var zone=System.Drawing.Rectangle.FromLTRB((int)Math.Floor(status.Left*dpi.DpiScaleX),
+                (int)Math.Floor((bottom-status.Height)*dpi.DpiScaleY),(int)Math.Ceiling((status.Left+status.Width)*dpi.DpiScaleX),
+                (int)Math.Ceiling(bottom*dpi.DpiScaleY));
+            edge=zone.Contains(mouse)&&(mouse.Y>=zone.Bottom-3||mouse.X>=zone.Right-3);
+            if(auto&&!filled)filled=statusOverlap.Occupied(Desktop.GetForegroundWindow(),ownPid,zone,
+                System.Windows.Forms.Screen.PrimaryScreen,(int)Math.Ceiling(8*dpi.DpiScaleY));
+        }
         bool notice=island!=null&&island.ShowingNotice&&!fullscreen;
-        if(edge||status.IsMouseOver||status.PanelOpen||launcher!=null||(island!=null&&island.IsMouseOver)||notice)keepBarUntil=now.AddMilliseconds(350);
+        if(edge||status.IsMouseOver||status.PanelOpen||launcher!=null||!BottomBar&&((island!=null&&island.IsMouseOver)||notice))keepBarUntil=now.AddMilliseconds(350);
         bool tabletBar=status.TabletActive&&!fullscreen;
         bool hide=!tabletBar&&auto&&filled&&now>=keepBarUntil;
         if(auto){
-            status.Width=SystemParameters.PrimaryScreenWidth;
+            PlaceUnreservedBar(hide,hide!=barHidden);
             if(hide!=barHidden){
-                SlideBar(status,hide?-status.Height:0);
-                if(island!=null)SlideBar(island,hide?-island.Height:3);
+                if(!BottomBar&&island!=null)SlideBar(island,hide?-island.Height:3);
                 barHidden=hide;
-            }else if(island!=null&&hide&&!island.HasAnimatedProperties&&island.Top>=0)SlideBar(island,-island.Height);
+            }else if(!BottomBar&&island!=null&&hide&&!island.HasAnimatedProperties&&island.Top>=0)SlideBar(island,-island.Height);
         }
         bool onTop=(tabletBar||!auto||filled)&&(!fullscreen||edge||status.PanelOpen||launcher!=null);
         if(status.Topmost!=onTop)status.Topmost=onTop;
-        if(island!=null&&island.Topmost!=(onTop||notice))island.Topmost=onTop||notice;
+        bool islandAbove=BottomBar?(notice||!fullscreen&&!coversTop):(onTop||notice);
+        if(island!=null&&island.Topmost!=islandAbove)island.Topmost=islandAbove;
         if(auto&&filled&&edge&&!hide&&GetAncestor(WindowFromPoint(mouse),2)!=new WindowInteropHelper(status).Handle){
-            RaiseOverlay(status);if(island!=null)RaiseOverlay(island);
+            RaiseOverlay(status);if(!BottomBar&&island!=null)RaiseOverlay(island);
         }
         status.PaintBar(match&&filled?captionTint:(auto&&filled||coversTop)?lastTint:null);
     }
@@ -904,7 +982,17 @@ internal sealed partial class Dock : Window {
         if(window.IsHitTestVisible==yield)window.IsHitTestVisible=!yield;
     }
     IntPtr fullscreenWindow;
-    bool atBottomEdge;
+    bool atBottomEdge,previouslyTiled;
+    readonly DockShelfOverlap shelfOverlap=new DockShelfOverlap();
+    System.Drawing.Rectangle RestingShelfBounds(){
+        if(baseWidth<=0||!IsVisible||PresentationSource.FromVisual(this)==null)return System.Drawing.Rectangle.Empty;
+        // Anchor to the stationary host, not the child that slides off-screen.
+        double left=(ActualWidth-baseWidth)/2,bottom=ActualHeight-shelf.Margin.Bottom;
+        var a=PointToScreen(new Point(left,bottom-shelf.Height));
+        var b=PointToScreen(new Point(left+baseWidth,bottom));
+        return System.Drawing.Rectangle.FromLTRB((int)Math.Floor(a.X),(int)Math.Floor(a.Y),
+            (int)Math.Ceiling(b.X),(int)Math.Ceiling(b.Y));
+    }
     bool IsTabletApp(IntPtr foreground){
         if(foreground==IntPtr.Zero||foreground==DesktopShell())return false;
         int pid;Desktop.GetWindowThreadProcessId(foreground,out pid);
@@ -926,25 +1014,35 @@ internal sealed partial class Dock : Window {
         var screen=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
         // A borderless client may draw its caption inside the appbar reservation.
         bool coversTop=large && overview==null && WindowFrame.DisplayBounds(lastApplication).Top <
-            screen.Top+(status==null?34:status.Height)*VisualTreeHelper.GetDpi(this).DpiScaleY-2;
+            screen.Top+34*VisualTreeHelper.GetDpi(this).DpiScaleY-2;
         var fullscreen=large&&DesktopIcons.Fullscreen(foreground)?foreground:IntPtr.Zero;
         UpdateBar(large,coversTop,fullscreen!=IntPtr.Zero,mouse,screen);
         // An app can enforce its own bounds or run at a higher integrity level.
         // Let the actual title buttons receive input while it occupies the reservation.
         bool overlap=upperEdge!=null?upperEdge.OverlapsBar(foreground):
-            status!=null&&status.TabletActive&&ScreenEdge.OverlapsUnreservedBar(foreground,new WindowInteropHelper(status).Handle);
+            status!=null&&!status.IsEmbedded&&status.TabletActive&&ScreenEdge.OverlapsUnreservedBar(foreground,new WindowInteropHelper(status).Handle);
         bool yieldBar=(overlap||
             fullscreen!=IntPtr.Zero&&FullscreenSession.NativePresentation(foreground))&&
             launcher==null&&(status==null||!status.PanelOpen);
-        YieldBarWindow(status,yieldBar);if(island!=null)YieldBarWindow(island,yieldBar&&(fullscreen!=IntPtr.Zero||!island.ShowingNotice));
+        if(status!=null&&!status.IsEmbedded)YieldBarWindow(status,yieldBar);
+        if(island!=null)YieldBarWindow(island,BottomBar?(fullscreen!=IntPtr.Zero&&FullscreenSession.NativePresentation(foreground)||
+            !island.ShowingNotice&&ScreenEdge.OverlapsUnreservedBar(foreground,new WindowInteropHelper(island).Handle)):
+            yieldBar&&(fullscreen!=IntPtr.Zero||!island.ShowingNotice));
         if(!Enabled(DockFeature.Dock)||status!=null&&status.CenterOpen)return;
+        var restingShelf=RestingShelfBounds();
+        bool tiled=!large&&!restingShelf.IsEmpty&&shelfOverlap.Occupied(foreground,ownPid,restingShelf,
+            System.Windows.Forms.Screen.PrimaryScreen,(int)Math.Ceiling(8*VisualTreeHelper.GetDpi(this).DpiScaleY));
+        bool autoHideDock=large||tiled;
         bool bottom=screen.Contains(mouse)&&mouse.Y>=screen.Bottom-2;
         bool enteringFullscreen=fullscreen!=IntPtr.Zero&&fullscreen!=fullscreenWindow;
+        bool enteringTile=tiled&&!previouslyTiled;
+        previouslyTiled=tiled;
         if(fullscreenWindow!=fullscreen)RunLog.Event("display.fullscreen",fullscreen==IntPtr.Zero?"left":"entered");
         fullscreenWindow=fullscreen;
-        if(enteringFullscreen&&!(status!=null&&status.TabletActive))keepDockUntil=DateTime.MinValue;
-        bool reveal=bottom&&(fullscreen==IntPtr.Zero||(!enteringFullscreen&&(!atBottomEdge||!dockHidden)));
-        atBottomEdge=bottom;
+        if((enteringTile||enteringFullscreen)&&!(status!=null&&status.TabletActive))keepDockUntil=DateTime.MinValue;
+        bool shelfEdge=bottom&&(!tiled||mouse.X>=restingShelf.Left&&mouse.X<restingShelf.Right);
+        bool reveal=shelfEdge&&((fullscreen==IntPtr.Zero&&!tiled)||(!enteringFullscreen&&!enteringTile&&(!atBottomEdge||!dockHidden)));
+        atBottomEdge=shelfEdge;
         if(reveal){
             keepDockUntil=DateTime.UtcNow.AddMilliseconds(420);
             // Another topmost app may have moved ahead of an already visible Dock.
@@ -961,13 +1059,14 @@ internal sealed partial class Dock : Window {
                 hoverPreview.Tick(over,over==null?DockPreview.NoItems:over.Item.Members,over==null?null:over.PreviewIcon);
             }
         }
-        if(DateTime.UtcNow>=keepDockUntil&&!enteringFullscreen&&!dockHidden&&(IsMouseOver||hoverPreview!=null&&hoverPreview.Open||
-            large&&GetAncestor(WindowFromPoint(mouse),2)==new WindowInteropHelper(this).Handle))
+        if(DateTime.UtcNow>=keepDockUntil&&!enteringFullscreen&&!enteringTile&&!dockHidden&&(IsMouseOver||hoverPreview!=null&&hoverPreview.Open||
+            autoHideDock&&GetAncestor(WindowFromPoint(mouse),2)==new WindowInteropHelper(this).Handle))
             keepDockUntil=DateTime.UtcNow.AddMilliseconds(220);
-        bool hide=(status!=null&&status.Keyboard!=null&&status.Keyboard.Visible)||large && pressedTile==null && overview==null && launcher==null && (status==null||!status.UsingNativeTray) && !menuOpen && !(ContextMenu!=null&&ContextMenu.IsOpen) && DateTime.UtcNow>=keepDockUntil;
+        bool statusBusy=status!=null&&(status.IsEmbedded?status.PanelOpen:status.UsingNativeTray);
+        bool hide=(status!=null&&status.Keyboard!=null&&status.Keyboard.Visible)||autoHideDock && pressedTile==null && overview==null && launcher==null && !statusBusy && !menuOpen && !(ContextMenu!=null&&ContextMenu.IsOpen) && DateTime.UtcNow>=keepDockUntil;
         if(hide==dockHidden)return;
         dockHidden=hide;
-        if(!hide&&large)RaiseOverlay(this);
+        if(!hide&&autoHideDock)RaiseOverlay(this);
         edgeSlide.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(edgeSlide.Y,hide?Height+8:0,
             TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?230:0)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseInOut}});
     }
@@ -1109,7 +1208,11 @@ internal sealed partial class Dock : Window {
         entries.Add(new Entry("回收站","\uE74D","#ABC9DE","#638098",()=>Launch("explorer.exe","shell:RecycleBinFolder")));
         entries.Add(new Entry("Dock 菜单","\uE712","#536178","#303A4C",()=>{ContextMenu.PlacementTarget=row;ContextMenu.IsOpen=true;}));
         ApplyTileOrder(entries);
-        string key=String.Join("|",entries.Select(v=>Identity(v)+"~"+v.Title+"~"+v.Handle+"~"+String.Join(";",v.Members.Select(m=>m.Handle+":"+m.ProcessId+":"+m.Title))))+"|"+area.ToString();
+        double statusWidth=dockStatusVisible?Math.Min(500,Math.Max(185,area.Width*.38)):0;
+        double statusSpace=dockStatusVisible?statusWidth+statusDivider.Width+statusDivider.Margin.Left+statusDivider.Margin.Right:0;
+        double appsWidth=area.Width-statusSpace;
+        string geometry=area.ToString()+"|"+statusSpace;
+        string key=String.Join("|",entries.Select(v=>Identity(v)+"~"+v.Title+"~"+v.Handle+"~"+String.Join(";",v.Members.Select(m=>m.Handle+":"+m.ProcessId+":"+m.Title))))+"|"+geometry;
         if(key==signature)return;
         foreach(var pin in entries){
             if(pin.LaunchPath==null||pin.Handle==IntPtr.Zero||!Desktop.IsWindowVisible(pin.Handle))continue;
@@ -1118,7 +1221,15 @@ internal sealed partial class Dock : Window {
         }
         // An app closing or acquiring a new HWND changes its running dot. Keep
         // the control under the pointer alive when the same icons occupy the row.
-        string layout=area.ToString()+"|"+String.Join("|",entries.Select(v=>Identity(v)+"~"+v.Path));
+        overflowEntries.Clear();
+        if(dockStatusVisible){
+            int limit=Math.Max(2,(int)((appsWidth-90)/44));
+            if(entries.Count>limit){
+                overflowEntries.AddRange(entries.Where(v=>v.Title!="Dock 菜单").Skip(limit-1));
+                entries.RemoveAll(overflowEntries.Contains);
+            }
+        }
+        string layout=geometry+"|"+String.Join("|",entries.Select(v=>Identity(v)+"~"+v.Path));
         if(signature!=null&&tileLayout==layout&&tiles.Count==entries.Count){
             windowTiles.Clear();
             for(int i=0;i<tiles.Count;i++)BindTile((TileSlot)tiles[i].Parent,entries[i]);
@@ -1132,14 +1243,24 @@ internal sealed partial class Dock : Window {
         }
         double visibleWidth=baseWidth*shelfScale.ScaleX;
         signature=key;row.Children.Clear();tiles.Clear();windowTiles.Clear();
-        unit=Math.Min(44,(area.Width-90)/entries.Count-10);
+        statusSlot.Width=statusWidth;
+        unit=Math.Max(8,Math.Min(44,(appsWidth-90)/entries.Count-10));
         foreach(var item in entries){
             if(item.Title=="回收站")row.Children.Add(tileDivider);
             AddTile(item);
         }
-        Width=Math.Min(area.Width,capacity*(unit+10)+170);Left=area.Left+(area.Width-Width)/2;
-        baseWidth=Math.Min(Width-20,entries.Count*(unit+10)+44);
-        shelf.Width=baseWidth;shelfScale.ScaleX=visibleWidth>0?visibleWidth/baseWidth:1;
+        Width=Math.Min(area.Width,capacity*(unit+10)+170+statusSpace);Left=area.Left+(area.Width-Width)/2;
+        baseWidth=Math.Min(Width-20,entries.Count*(unit+10)+44+statusSpace);
+        if(dockStatusVisible){
+            // The app icons animate inside their own column. Keep tray and clock hit targets stationary.
+            appZoomRoom=Math.Min(64,Math.Max(0,Width-20-baseWidth));
+            double divider=row.Children.Contains(tileDivider)?tileDivider.Width+tileDivider.Margin.Left+tileDivider.Margin.Right:0;
+            appSlot.Width=entries.Count*(unit+10)+divider+appZoomRoom;
+            baseWidth+=appZoomRoom;
+        }
+        shelf.Width=baseWidth;
+        shelfScale.ScaleX=visibleWidth>0&&!dockStatusVisible&&!resetShelfWidth?visibleWidth/baseWidth:1;
+        resetShelfWidth=false;
         UpdateLayout();
         foreach(var tile in tiles){
             var slot=(FrameworkElement)tile.Parent;var id=(string)slot.Tag;
@@ -1363,7 +1484,10 @@ internal sealed partial class Dock : Window {
     readonly Stopwatch pressClock=new Stopwatch();
     string pulseId;
     double frameVelocityX,frameVelocityY;
-    static double Spring(double value,double target,ref double velocity,double elapsed){
+    internal static double HoverMagnification(double distance){
+        return .56*Math.Exp(-distance*distance*1.25);
+    }
+    internal static double Spring(double value,double target,ref double velocity,double elapsed){
         int steps=(int)Math.Ceiling(elapsed/.007);
         double dt=elapsed/steps;
         for(int i=0;i<steps;i++){
@@ -1377,7 +1501,7 @@ internal sealed partial class Dock : Window {
         if(dragStartOrder!=null)return;
         double elapsed=Math.Max(.001,Math.Min(.055,animationClock.Elapsed.TotalSeconds));animationClock.Restart();
         bool enabled=DockSettings.AnimationsEnabled;
-        bool hover=IsMouseOver && !menuOpen && enabled;
+        bool hover=IsMouseOver && (!dockStatusVisible||appSlot.IsMouseOver) && !menuOpen && enabled;
         double x=Mouse.GetPosition(this).X,extraWidth=0;bool moving=false;
         double t=pressClock.Elapsed.TotalSeconds;
         bool pressed=enabled && pulseId!=null && t<.55;
@@ -1387,8 +1511,9 @@ internal sealed partial class Dock : Window {
             var slot=(TileSlot)tile.Parent;
             double mid=slot.TranslatePoint(new Point(slot.ActualWidth/2,0),this).X;
             double distance=(x-mid)/unit;
-            double target=1+(hover?.56*Math.Exp(-distance*distance*1.25):0);
+            double target=1+(hover?HoverMagnification(distance):0);
             if(pressed && (string)slot.Tag==pulseId)target=Math.Max(target,1+.88*pulse);
+            if(dockStatusVisible)target=Math.Min(target,1+appZoomRoom/(2*unit));
             var transform=(ScaleTransform)tile.RenderTransform;
             double scale=Spring(transform.ScaleX,target,ref slot.ScaleVelocity,elapsed);
             double extra=unit*(scale-1);
@@ -1543,7 +1668,7 @@ internal sealed partial class Dock : Window {
         }else pins.RemoveAll(p=>Same(p,current.Path)||Same(p,app.Target));
         SavePins();
     }
-    void FillAppMenu(ContextMenu menu,Entry current){
+    void FillAppMenu(ItemsControl menu,Entry current){
         menu.Items.Clear();
         string path=current.Path??current.AppPath;
         var app=TaskbarList.Identify(current.Handle,path,current.AppId);
@@ -1624,13 +1749,34 @@ internal sealed partial class Dock : Window {
         var m=GlassMenu.Create();
         TrackMenu(m);
         m.Items.Add(Command("设置",ShowSettings));
+        if(dockStatusVisible){
+            var more=new MenuItem{Header="更多 Dock 项目"};
+            m.Items.Add(more);
+            m.Opened+=(s,e)=>{
+                more.Items.Clear();
+                more.Visibility=overflowEntries.Count>0?Visibility.Visible:Visibility.Collapsed;
+                foreach(var current in overflowEntries){
+                    var item=current;
+                    if(item.Handle==IntPtr.Zero&&!item.Pinned&&item.Builtin==null){more.Items.Add(Command(item.Title,item.Open));continue;}
+                    var entry=new MenuItem{Header=item.Title};
+                    entry.Items.Add(new MenuItem());
+                    entry.SubmenuOpened+=(sender,args)=>{
+                        if(args.OriginalSource!=entry)return;
+                        FillAppMenu(entry,item);entry.Items.Insert(0,Command("打开",item.Open));
+                    };
+                    more.Items.Add(entry);
+                }
+            };
+        }
         m.Items.Add(Command("固定应用或快捷方式…",()=>{var d=new OpenFileDialog{Multiselect=true,Filter="应用和快捷方式|*.exe;*.lnk;*.url|所有文件|*.*",DereferenceLinks=false};if(d.ShowDialog()==true)AddPins(d.FileNames);}));
         if(pins.Count>0){var list=new MenuItem{Header="已固定项目"};foreach(var p in pins){string path=p;var entry=new MenuItem{Header=PinName(path)};entry.Items.Add(Command("打开",()=>Launch(path)));entry.Items.Add(Command("取消固定",()=>{pins.Remove(path);SavePins();}));list.Items.Add(entry);}m.Items.Add(list);}
         m.Items.Add(Command("切换窗口",()=>ShowOverview(0)));
         if(!Enabled(DockFeature.Bar))m.Items.Add(Command("Windows 通知区域",()=>{
             ShellBars.Shortcut(0x5b,0x42);
         }));
-        m.Items.Add(new Separator());m.Items.Add(Command("Windows 任务栏设置",()=>Launch("ms-settings:taskbar")));
+        m.Items.Add(new Separator());
+        if(dockStatusVisible)m.Items.Add(Command("任务管理器",()=>Launch(taskManagerPath)));
+        m.Items.Add(Command(dockStatusVisible?"任务栏设置":"Windows 任务栏设置",()=>Launch("ms-settings:taskbar")));
         if(desktopIcons!=null)m.Items.Add(Command("隐藏或显示桌面图标",desktopIcons.Toggle));
         if(desktopLayout!=null){
             var arrange=Command("桌面图标为 Dock 留白",()=>{try{desktopLayout.Toggle();}catch(System.IO.IOException ex){MessageBox.Show(ex.Message,"桌面图标");}});

@@ -1,0 +1,17 @@
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class GeometryCheck{
+ [StructLayout(LayoutKind.Sequential)]public struct Pt{ public int X,Y; public Pt(int x,int y){X=x;Y=y;} }
+ [DllImport("user32.dll")]public static extern IntPtr WindowFromPoint(Pt p);
+ [DllImport("user32.dll")]public static extern IntPtr GetAncestor(IntPtr h,int f);
+ [DllImport("user32.dll")]public static extern bool GetCursorPos(out Pt p);
+ [DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32.dll")]public static extern void mouse_event(uint f,int x,int y,uint d,UIntPtr extra);
+ [DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr h,StringBuilder s,int n);
+ [DllImport("user32.dll")]public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+ public static string Class(IntPtr h){var b=new StringBuilder(100);GetClassName(h,b,100);return b.ToString();}
+ public static void Click(){mouse_event(2,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(32);mouse_event(4,0,0,0,UIntPtr.Zero);}
+ public static void Double(){Click();System.Threading.Thread.Sleep(86);Click();}
+}

@@ -9,12 +9,13 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Forms=System.Windows.Forms;
 
-internal sealed class ShellBars : Window {
+internal sealed partial class ShellBars : Window {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr w,int cmd);
@@ -108,10 +109,18 @@ internal sealed class ShellBars : Window {
     }
     readonly StackPanel row=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
     readonly TextBlock power=new TextBlock(),time=new TextBlock(),net=new TextBlock();
+    readonly TextBlock bottomWifi=new TextBlock{Opacity=.65,Padding=new Thickness(5,3,5,3),IsHitTestVisible=false,
+        VerticalAlignment=VerticalAlignment.Center,ToolTip="Wi-Fi · 查看无线网络"};
     readonly TextBlock audio=new TextBlock(),bluetooth=new TextBlock();
     readonly Dictionary<string,AutomationElement> buttons=new Dictionary<string,AutomationElement>();
     readonly StackPanel appIcons=new StackPanel{Orientation=Orientation.Horizontal};
     readonly RotateTransform trayArrow=new RotateTransform();
+    readonly Button trayButton,powerMenuButton,moreButton;
+    readonly Border bottomDivider;
+    readonly ContextMenu statusMore=GlassMenu.Create();
+    readonly Dictionary<TextBlock,Button> bottomLabels=new Dictionary<TextBlock,Button>();
+    readonly ControlTemplate cellTemplate=StatusCellTemplate();
+    readonly ControlTemplate glyphTemplate=new ControlTemplate(typeof(Button)){VisualTree=new FrameworkElementFactory(typeof(ContentPresenter))};
     string iconNames="";
     AutomationElement overflow;
     int ticks;bool reading;
@@ -121,6 +130,106 @@ internal sealed class ShellBars : Window {
         if(message==0x21){handled=true;return new IntPtr(3);}return IntPtr.Zero;
     }
     readonly Grid tabletBar=new Grid();
+    readonly Grid barLayout=new Grid();
+    readonly StackPanel bottomTools=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+    readonly Viewbox bottomFit=new Viewbox{Stretch=Stretch.Uniform,StretchDirection=StretchDirection.DownOnly,HorizontalAlignment=HorizontalAlignment.Center};
+    readonly LinearGradientBrush bottomGlass=LiquidGlass.BodyBrush();
+    readonly TextBlock quickButton=new TextBlock();
+    UIElement[] topItems,bottomItems;
+    readonly UIElement[] topShortcuts;
+    System.Windows.Controls.Panel dockHost;
+    Window dockWindow;
+    IntPtr dockHandle;
+    internal bool IsEmbedded {get{return dockHost!=null;}}
+    internal Window HostWindow {get{return dockWindow??this;}}
+    internal FrameworkElement HostedLayout {get{return barLayout;}}
+    FrameworkElement AnchorSurface {get{return IsEmbedded?(FrameworkElement)dockHost:this;}}
+    FrameworkElement BarBackdrop {
+        get{
+            var dock=dockWindow as Dock;
+            return dock==null?AnchorSurface:dock.StatusBarBackdrop;
+        }
+    }
+    IntPtr HostHandle {get{return IsEmbedded?dockHandle:barHandle;}}
+    bool SurfaceVisible {get{return AnchorSurface.IsVisible;}}
+    internal Rect VisibleBarBounds {
+        get{
+            var surface=BarBackdrop;
+            if(!surface.IsVisible||HostWindow.Opacity<=0)return Rect.Empty;
+            var source=PresentationSource.FromVisual(surface);
+            if(source==null||source.CompositionTarget==null)return Rect.Empty;
+            var dip=source.CompositionTarget.TransformFromDevice;
+            return new Rect(dip.Transform(surface.PointToScreen(new Point())),
+                dip.Transform(surface.PointToScreen(new Point(surface.ActualWidth,surface.ActualHeight))));
+        }
+    }
+    internal void SetDockHost(System.Windows.Controls.Panel host,Window dock){
+        if(dockHost==host&&dockWindow==dock)return;
+        Dismiss();ContextMenu.IsOpen=false;
+        if(tabletCenter!=null)tabletCenter.Close();
+        var frame=(Border)Content;
+        if(dockHost==null)frame.Child=null;else{
+            dockHost.SizeChanged-=DockHostResized;
+            dockHost.Children.Remove(barLayout);
+        }
+        dockHost=host;dockWindow=dock;
+        if(host==null){
+            dockHandle=IntPtr.Zero;
+            barLayout.ContextMenu=null;barLayout.Background=null;
+            frame.Child=barLayout;
+        }else{
+            new WindowInteropHelper(this).EnsureHandle();
+            dockHandle=new WindowInteropHelper(dock).EnsureHandle();
+            if(IsVisible)Hide();
+            barLayout.ContextMenu=ContextMenu;barLayout.Background=Brushes.Transparent;
+            host.Children.Add(barLayout);
+            host.SizeChanged+=DockHostResized;
+        }
+        ConfigureStatusMenu();
+        UpdateBottomWidth();
+    }
+    void DockHostResized(object sender,SizeChangedEventArgs e){if(e.WidthChanged)UpdateBottomWidth();}
+    void UpdateBottomWidth(){
+        double width=AtBottom?AnchorSurface.ActualWidth:Double.PositiveInfinity;
+        bool compact=width<310,tight=width<230;
+        desktopLeft.Children[0].Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+        appIcons.Visibility=width<365?Visibility.Collapsed:Visibility.Visible;
+        bottomLabels[power].Visibility=powerMenuButton.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+        bottomLabels[quickButton].Visibility=bottomDivider.Visibility=tight?Visibility.Collapsed:Visibility.Visible;
+        bottomLabels[time].Visibility=width<188?Visibility.Collapsed:Visibility.Visible;
+        trayButton.Visibility=width<152?Visibility.Collapsed:Visibility.Visible;
+        moreButton.Visibility=compact||(width<365&&appIcons.Children.Count>0)?Visibility.Visible:Visibility.Collapsed;
+        UpdateClock();RefreshBottomMotion();
+    }
+    internal IEnumerable<FrameworkElement> BottomMotionItems(){
+        if(!AtBottom)yield break;
+        foreach(Button item in desktopLeft.Children.OfType<Button>().Concat(row.Children.OfType<Button>()).Concat(appIcons.Children.OfType<Button>()))
+            if(item.Visibility==Visibility.Visible&&(item.Parent!=appIcons||appIcons.Visibility==Visibility.Visible))yield return item;
+    }
+    static ControlTemplate StatusCellTemplate(){
+        var hit=new FrameworkElementFactory(typeof(Border));hit.SetValue(Border.BackgroundProperty,Brushes.Transparent);
+        var content=new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
+        content.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+        hit.AppendChild(content);return new ControlTemplate(typeof(Button)){VisualTree=hit};
+    }
+    Button StatusLabel(TextBlock text,string title,double minWidth){
+        var button=new Button{Height=36,MinWidth=minWidth,VerticalAlignment=VerticalAlignment.Center,
+            Cursor=Cursors.Hand,Style=new Style(typeof(Button)),Template=cellTemplate};
+        if(text==net)button.SetBinding(ToolTipProperty,new System.Windows.Data.Binding("ToolTip"){Source=bottomWifi});
+        else if(text==bluetooth)button.ToolTip="查看蓝牙设备";
+        else if(text==audio)button.ToolTip="查看声音输出和音量";
+        else button.SetBinding(ToolTipProperty,new System.Windows.Data.Binding("ToolTip"){Source=text});
+        AutomationProperties.SetName(button,AutomationProperties.GetName(text));
+        button.Click+=(s,e)=>{
+            if(TabletActive&&(text==quickButton||text==time))ShowTabletCenter(text==quickButton);
+            else Panel(title,button);
+        };
+        bottomLabels.Add(text,button);
+        return button;
+    }
+    internal bool AtBottom {get;private set;}
+    internal event Action BarEdgeChanged;
     readonly StackPanel desktopLeft=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center};
     internal DesktopShortcutArrows TabletCorners;
     bool tabletRequested,tabletLeaving;
@@ -136,9 +245,60 @@ internal sealed class ShellBars : Window {
     }
     internal void UpdateTabletBar(){
         if(tablet!=null&&!tablet.Alive){CloseTablet();return;}
-        bool home=TabletActive;
+        bool home=TabletActive&&!AtBottom;
+        bool changed=tabletBar.Visibility!=(home?Visibility.Visible:Visibility.Collapsed);
         tabletBar.Visibility=home?Visibility.Visible:Visibility.Collapsed;
         desktopLeft.Visibility=row.Visibility=home?Visibility.Collapsed:Visibility.Visible;
+        bottomFit.Visibility=AtBottom?Visibility.Visible:Visibility.Collapsed;
+        Height=AtBottom?44:34;
+        if(changed)RefreshBottomMotion();
+    }
+    internal void SetBarEdge(bool bottom){
+        if(AtBottom==bottom)return;
+        Dismiss();
+        ContextMenu.IsOpen=false;
+        if(tabletCenter!=null)tabletCenter.Close();
+        AtBottom=bottom;
+        if(tablet!=null)tablet.StatusBarAtBottom=bottom;
+        var from=bottom?(System.Windows.Controls.Panel)barLayout:bottomTools;
+        var to=bottom?(System.Windows.Controls.Panel)bottomTools:barLayout;
+        from.Children.Remove(desktopLeft);from.Children.Remove(row);
+        foreach(var item in topShortcuts){
+            if(bottom)desktopLeft.Children.Remove(item);else desktopLeft.Children.Add(item);
+        }
+        row.Children.Clear();
+        foreach(var pair in bottomLabels){
+            pair.Key.IsHitTestVisible=!bottom;
+            if(bottom)pair.Value.Content=pair.Key==net?bottomWifi:pair.Key;else pair.Value.Content=null;
+        }
+        foreach(var button in new[]{trayButton,powerMenuButton}){
+            button.Template=bottom?cellTemplate:glyphTemplate;
+            button.Height=bottom?36:Double.NaN;button.MinWidth=bottom?30:0;
+            button.VerticalAlignment=bottom?VerticalAlignment.Center:VerticalAlignment.Stretch;
+        }
+        foreach(var item in bottom?bottomItems:topItems)row.Children.Add(item);
+        to.Children.Add(desktopLeft);to.Children.Add(row);
+        var frame=(Border)Content;
+        frame.CornerRadius=new CornerRadius(bottom?21:0);
+        frame.BorderThickness=new Thickness(bottom?1.2:0);
+        frame.BorderBrush=bottom?LiquidGlass.RimBrush():null;
+        frame.Padding=bottom?new Thickness(5,0,5,0):new Thickness(8,0,10,0);
+        tabletBar.Margin=bottom?new Thickness(0):new Thickness(-8,0,-10,0);
+        tabletBar.Effect=bottom?TextShadow():null;
+        ConfigureStatusMenu();
+        time.TextAlignment=bottom?TextAlignment.Center:TextAlignment.Left;
+        time.FontSize=bottom?12:13;
+        tabletDate.TextAlignment=bottom?TextAlignment.Center:TextAlignment.Left;
+        if(bottom)tabletDate.FontSize=11;else tabletDate.ClearValue(TextBlock.FontSizeProperty);
+        trayArrow.BeginAnimation(RotateTransform.AngleProperty,null);
+        trayArrow.Angle=bottom?180:0;
+        iconNames=null;DrawApps();
+        UpdateBottomWidth();UpdateTabletBar();UpdateBarBrush();
+        if(BarEdgeChanged!=null)BarEdgeChanged();
+    }
+    bool PullsIntoScreen(Vector delta){
+        double inward=AtBottom?-delta.Y:delta.Y;
+        return inward>=26&&inward>=Math.Abs(delta.X);
     }
     TabletDesktop tablet;
     TabletCenter tabletCenter;
@@ -164,7 +324,7 @@ internal sealed class ShellBars : Window {
         if(homeEdge==null)return;
         if(tabletCenter==null&&(Keyboard==null||!Keyboard.Visible)){
             homeEdge.SetAppVisible(inApp);
-            homeEdge.Align();if(!homeEdge.IsVisible)homeEdge.Show();
+            homeEdge.Align();homeEdge.LeaveStatusBarClear(this);if(!homeEdge.IsVisible)homeEdge.Show();
             homeEdge.CheckStart();
         }else if(homeEdge.IsVisible&&!homeEdge.AreAnyTouchesCaptured&&!homeEdge.IsMouseCaptured)homeEdge.Hide();
     }
@@ -189,7 +349,7 @@ internal sealed class ShellBars : Window {
         try{
             if(TabletCorners!=null)await TabletCorners.PauseForTablet();
             if(request!=tabletRevision)return;
-            tablet=new TabletDesktop(TabletDesktop.Host,TabletLaunch,ShowTabletCenter);
+            tablet=new TabletDesktop(TabletDesktop.Host,TabletLaunch,ShowTabletCenter){StatusBarAtBottom=AtBottom};
             Keyboard=new TabletKeyboard();
             homeEdge=new TabletHomeEdge(()=>{if(RevealTabletDock!=null)RevealTabletDock();},ReturnTabletHome);
             ReturnTabletHome();
@@ -201,8 +361,8 @@ internal sealed class ShellBars : Window {
         Dismiss();closeLauncher();
         if(tabletCenter!=null)tabletCenter.Close();
         var center=new TabletCenter(controls,TabletMessages==null?null:TabletMessages());
-        center.Owner=this;
-        center.AttachDesktop(tablet,Height);
+        center.Owner=HostWindow;
+        center.AttachDesktop(tablet,this);
         tabletCenter=center;center.Closed+=(s,e)=>{if(tabletCenter==center)tabletCenter=null;};
         center.Show();center.Activate();
     }
@@ -212,17 +372,65 @@ internal sealed class ShellBars : Window {
         return name.ToString()=="Progman"||name.ToString()=="WorkerW";
     }
     readonly Action closeLauncher;
+    double menuX;
+    void ConfigureStatusMenu(){
+        var owner=IsEmbedded?(FrameworkElement)barLayout:this;
+        if(AtBottom){
+            ContextMenuService.SetPlacementTarget(owner,BarBackdrop);
+            ContextMenuService.SetPlacement(owner,PlacementMode.Custom);
+            ContextMenu.CustomPopupPlacementCallback=(size,target,offset)=>new[]{
+                new CustomPopupPlacement(new Point(menuX,-size.Height-4),PopupPrimaryAxis.Horizontal)};
+        }else{
+            ContextMenu.CustomPopupPlacementCallback=null;
+            owner.ClearValue(ContextMenuService.PlacementTargetProperty);
+            owner.ClearValue(ContextMenuService.PlacementProperty);
+        }
+    }
+    void StatusMenuOpening(object sender,ContextMenuEventArgs e){
+        Dismiss();
+        var surface=BarBackdrop;
+        menuX=e.CursorLeft<0?surface.ActualWidth/2:Mouse.GetPosition(surface).X;
+    }
+    void MoreCommand(string name,Action run){
+        var item=new MenuItem{Header=name};
+        item.Click+=(s,e)=>run();statusMore.Items.Add(item);
+    }
+    void OpenStatusMore(){
+        Dismiss();
+        statusMore.Items.Clear();
+        if(!desktopLeft.Children[0].IsVisible)MoreCommand("切换平板桌面",ToggleTablet);
+        if(!bottomLabels[quickButton].IsVisible)MoreCommand("控制中心",()=>{if(TabletActive)ShowTabletCenter(true);else Panel("控制中心",moreButton);});
+        if(!bottomLabels[time].IsVisible)MoreCommand("日历和通知",()=>{if(TabletActive)ShowTabletCenter(false);else Panel("日历",moreButton);});
+        if(!trayButton.IsVisible)MoreCommand("所有托盘图标",Overflow);
+        if(!appIcons.IsVisible)foreach(var name in buttons.Keys.Take(3)){
+            string target=name;MoreCommand(target,()=>{closeLauncher();OpenTrayApp(target,moreButton);});
+        }
+        if(!powerMenuButton.IsVisible){
+            MoreCommand("电池和电源",()=>Panel("电源",moreButton));
+            MoreCommand(PowerMenu.Title,()=>Panel(PowerMenu.Title,moreButton));
+        }
+        var surface=BarBackdrop;
+        double x=moreButton.TranslatePoint(new Point(moreButton.ActualWidth/2,0),surface).X;
+        statusMore.PlacementTarget=surface;statusMore.Placement=PlacementMode.Custom;
+        statusMore.CustomPopupPlacementCallback=(size,target,offset)=>new[]{
+            new CustomPopupPlacement(new Point(x-size.Width/2,-size.Height-4),PopupPrimaryAxis.Horizontal)};
+        statusMore.IsOpen=true;
+    }
     public ShellBars(Action openApps,Action closeLauncher,Action openTaskManager,Action openTaskbarSettings){
         ContextMenu=GlassMenu.Create();
         foreach(var action in new[]{Tuple.Create("任务管理器",openTaskManager),Tuple.Create("任务栏设置",openTaskbarSettings)}){
             var cmd=new MenuItem{Header=action.Item1};var run=action.Item2;
             cmd.Click+=(s,e)=>run();ContextMenu.Items.Add(cmd);
         }
-        ContextMenuOpening+=(s,e)=>Dismiss();
-        this.closeLauncher=closeLauncher;Closed+=(s,e)=>{CloseTablet();StopClassicTrayTracking();ReleasePreparation();ClearTrayGlass();};
+        ContextMenuOpening+=(s,e)=>{if(!IsEmbedded)StatusMenuOpening(s,e);};
+        barLayout.ContextMenuOpening+=(s,e)=>{if(IsEmbedded)StatusMenuOpening(s,e);};
+        this.closeLauncher=closeLauncher;
+        PanelGlass.DockTintChanged+=OnDockTintChanged;
+        Closed+=(s,e)=>{PanelGlass.DockTintChanged-=OnDockTintChanged;CloseTablet();StopClassicTrayTracking();ReleasePreparation();ClearTrayGlass();};
         SourceInitialized+=(s,e)=>{barHandle=new WindowInteropHelper(this).Handle;HwndSource.FromHwnd(barHandle).AddHook(NoActivateOnClick);};
         Title="Chino Docker design 状态栏";Left=0;Top=0;Width=SystemParameters.PrimaryScreenWidth;Height=34;WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;ShowInTaskbar=false;Topmost=false;ShowActivated=false;ResizeMode=ResizeMode.NoResize;
-        var layout=new Grid();row.HorizontalAlignment=HorizontalAlignment.Right;layout.Children.Add(row);
+        var layout=barLayout;row.HorizontalAlignment=HorizontalAlignment.Right;layout.Children.Add(row);
+        bottomFit.Child=bottomTools;bottomFit.Visibility=Visibility.Collapsed;layout.Children.Add(bottomFit);
         var left=desktopLeft;
         var brand=QuickControls.ActionButton("切换平板桌面",ToggleTablet);
         brand.Margin=new Thickness(8,0,10,0);brand.Padding=new Thickness(0);brand.MinWidth=16;brand.Height=32;
@@ -236,20 +444,21 @@ internal sealed class ShellBars : Window {
             var item=new Border{Child=label,Padding=new Thickness(8,0,10,0),Background=Brushes.Transparent,Cursor=Cursors.Hand};
             item.MouseLeftButtonUp+=(s,e)=>{Dismiss();if(name=="文件"){closeLauncher();Process.Start("explorer.exe");}else openApps();};left.Children.Add(item);
         }
+        topShortcuts=left.Children.Cast<UIElement>().Skip(1).ToArray();
         layout.Children.Add(left);
-        PreviewMouseLeftButtonDown+=(s,e)=>{if(!left.IsMouseOver && !row.IsMouseOver){if(panel!=null)Frost.Retract(panel);RequestTray(false);}};
+        layout.PreviewMouseLeftButtonDown+=(s,e)=>{if(!left.IsMouseOver && !row.IsMouseOver){if(panel!=null)Frost.Retract(panel);RequestTray(false);}};
         row.Effect=TextShadow();left.Effect=TextShadow();
         var frame=new Border{Background=BarHitSurface,Padding=new Thickness(8,0,10,0),Child=layout};Content=frame;
         var arrow=new TextBlock{Text="\uE70D",FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=15,
             Foreground=Brushes.White,RenderTransformOrigin=new Point(.5,.5),RenderTransform=trayArrow};
         // Explorer can consume mouse-up while dismissing its flyout. Toggle on
         // press, and rotate only the glyph so the button stays at a fixed hit area.
-        var trayButton=new Button{ClickMode=ClickMode.Press,Cursor=Cursors.Hand,ToolTip="所有托盘图标",
+        trayButton=new Button{ClickMode=ClickMode.Press,Cursor=Cursors.Hand,ToolTip="所有托盘图标",
             Style=new Style(typeof(Button)),Content=new Border{Background=Brushes.Transparent,Padding=new Thickness(5,3,5,3),Child=arrow},
             Template=new ControlTemplate(typeof(Button)){VisualTree=new FrameworkElementFactory(typeof(ContentPresenter))}};
         AutomationProperties.SetName(trayButton,"所有托盘图标");trayButton.Click+=(s,e)=>Overflow();
         row.Children.Add(trayButton);row.Children.Add(appIcons);
-        var powerMenu=new Button();
+        var powerMenu=powerMenuButton=new Button();
         powerMenu.Style=new Style(typeof(Button));
         powerMenu.Template=new ControlTemplate(typeof(Button)){VisualTree=new FrameworkElementFactory(typeof(ContentPresenter))};
         powerMenu.Content=new TextBlock{Text="\uE7E8",FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=15,
@@ -258,11 +467,23 @@ internal sealed class ShellBars : Window {
         AutomationProperties.SetName(powerMenu,PowerMenu.Title);
         powerMenu.Click+=(s,e)=>Panel(PowerMenu.Title,powerMenu);
         row.Children.Add(powerMenu);
+        bottomWifi.Inlines.Add(WifiMark());
         AddDevice(net,"Wi-Fi");
         bluetooth.Text="\uE702";AddDevice(bluetooth,"蓝牙设备");
         audio.Text="\uE767";AddDevice(audio,"声音输出");
         System.Windows.Automation.AutomationProperties.SetName(power,"电池和电源");System.Windows.Automation.AutomationProperties.SetName(time,"日历和通知");
         Add(power,"电池和电源",()=>Panel("电源",power));Add(time,"日历和通知",()=>Panel("日历",time));
+        topItems=row.Children.Cast<UIElement>().ToArray();
+        quickButton.Text="\uE9E9";AddGlyph(quickButton,"控制中心",()=>Panel("控制中心",quickButton));
+        row.Children.Remove(quickButton);
+        bottomDivider=new Border{Width=1,Height=22,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(5,0,5,0),Background=new SolidColorBrush(Color.FromArgb(115,255,255,255))};
+        moreButton=new Button{Content=new TextBlock{Text="···",FontSize=16,Foreground=Brushes.White},Style=new Style(typeof(Button)),
+            Template=cellTemplate,Height=36,Width=30,ToolTip="更多状态栏操作",VerticalAlignment=VerticalAlignment.Center,Cursor=Cursors.Hand};
+        AutomationProperties.SetName(moreButton,"更多状态栏操作");
+        moreButton.Click+=(s,e)=>OpenStatusMore();
+        bottomItems=new UIElement[]{StatusLabel(quickButton,"控制中心",30),StatusLabel(time,"日历",68),bottomDivider,
+            trayButton,appIcons,StatusLabel(net,"控制中心",30),StatusLabel(bluetooth,"控制中心",30),
+            StatusLabel(audio,"控制中心",30),StatusLabel(power,"电源",38),powerMenu,moreButton};
         tabletBar.Margin=new Thickness(-8,0,-10,0);tabletBar.Background=BarHitSurface;tabletBar.Visibility=Visibility.Collapsed;
         tabletBar.HorizontalAlignment=HorizontalAlignment.Stretch;
         var homeBrand=TabletDesktop.Button("返回普通桌面",ToggleTablet);
@@ -275,65 +496,76 @@ internal sealed class ShellBars : Window {
         tabletStatus.Foreground=Brushes.White;tabletStatus.Margin=new Thickness(8,0,12,0);tabletBar.Children.Add(tabletStatus);
         layout.Children.Add(tabletBar);
         Stylus.SetIsPressAndHoldEnabled(tabletBar,false);
-        bool brandPress=false;
-        Action<bool> tapBar=right=>{if(brandPress)ToggleTablet();else ShowTabletCenter(right);};
+        Action<Point> tapBar=p=>{
+            if(AtBottom){
+                var hit=VisualTreeHelper.HitTest(layout,p);
+                for(var element=hit==null?null:hit.VisualHit;element!=null&&element!=layout;element=VisualTreeHelper.GetParent(element)){
+                    var button=element as Button;
+                    if(button!=null){if(button.IsEnabled)button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));return;}
+                }
+            }else if(new Rect(homeBrand.RenderSize).Contains(layout.TranslatePoint(p,homeBrand))){ToggleTablet();return;}
+            ShowTabletCenter(p.X>layout.ActualWidth/2);
+        };
         Point? edgePress=null;
         TouchDevice edgeFinger=null;
         int? lastTouch=null;
         bool pulled=false;
-        tabletBar.PreviewTouchDown+=(s,e)=>{
+        layout.PreviewTouchDown+=(s,e)=>{
+            if(!TabletActive)return;
             e.Handled=true;
-            if(edgeFinger!=null||!e.TouchDevice.Capture(tabletBar))return;
-            pulled=false;lastTouch=e.Timestamp;edgeFinger=e.TouchDevice;edgePress=e.GetTouchPoint(tabletBar).Position;
-            var p=e.GetTouchPoint(homeBrand).Position;
-            brandPress=new Rect(homeBrand.RenderSize).Contains(p);
+            if(edgeFinger!=null||!e.TouchDevice.Capture(layout))return;
+            pulled=false;lastTouch=e.Timestamp;edgeFinger=e.TouchDevice;edgePress=e.GetTouchPoint(layout).Position;
         };
         Action releaseEdge=()=>{
             var finger=edgeFinger;edgeFinger=null;edgePress=null;
-            if(finger!=null&&finger.Captured==tabletBar)finger.Capture(null);
+            if(finger!=null&&finger.Captured==layout)finger.Capture(null);
         };
-        tabletBar.LostTouchCapture+=(s,e)=>{if(e.TouchDevice==edgeFinger){edgeFinger=null;edgePress=null;}};
-        tabletBar.PreviewTouchMove+=(s,e)=>{
+        layout.LostTouchCapture+=(s,e)=>{if(e.TouchDevice==edgeFinger){edgeFinger=null;edgePress=null;}};
+        layout.PreviewTouchMove+=(s,e)=>{
+            if(!TabletActive)return;
             e.Handled=true;
             if(e.TouchDevice!=edgeFinger||!edgePress.HasValue)return;
-            var delta=e.GetTouchPoint(tabletBar).Position-edgePress.Value;
-            if(delta.Y<26||delta.Y<Math.Abs(delta.X))return;
+            var delta=e.GetTouchPoint(layout).Position-edgePress.Value;
+            if(!PullsIntoScreen(delta))return;
             pulled=true;lastTouch=e.Timestamp;
         };
-        tabletBar.PreviewTouchUp+=(s,e)=>{
+        layout.PreviewTouchUp+=(s,e)=>{
+            if(!TabletActive)return;
             e.Handled=true;
             if(e.TouchDevice!=edgeFinger||!edgePress.HasValue)return;
             var p=edgePress.Value;
-            var delta=e.GetTouchPoint(tabletBar).Position-p;
+            var delta=e.GetTouchPoint(layout).Position-p;
             bool tap=delta.Length<14;lastTouch=e.Timestamp;
             releaseEdge();
-            if(pulled||(delta.Y>=26&&delta.Y>Math.Abs(delta.X)))ShowTabletCenter(p.X>tabletBar.ActualWidth/2);
-            else if(tap)tapBar(p.X>tabletBar.ActualWidth/2);
+            if(pulled||PullsIntoScreen(delta))ShowTabletCenter(p.X>layout.ActualWidth/2);
+            else if(tap)tapBar(p);
         };
-        tabletBar.PreviewMouseLeftButtonDown+=(s,e)=>{
+        layout.PreviewMouseLeftButtonDown+=(s,e)=>{
+            if(!TabletActive)return;
             if(TabletDesktop.PromotedTouch(e,lastTouch)){e.Handled=true;return;}
             if(edgeFinger!=null)return;
-            brandPress=homeBrand.IsMouseOver;
-            edgePress=e.GetPosition(tabletBar);tabletBar.CaptureMouse();e.Handled=true;
+            edgePress=e.GetPosition(layout);layout.CaptureMouse();e.Handled=true;
         };
-        tabletBar.PreviewMouseMove+=(s,e)=>{
+        layout.PreviewMouseMove+=(s,e)=>{
             if(edgeFinger!=null||!edgePress.HasValue||e.LeftButton!=MouseButtonState.Pressed)return;
-            var delta=e.GetPosition(tabletBar)-edgePress.Value;
-            if(delta.Y<26||delta.Y<Math.Abs(delta.X))return;
-            bool right=edgePress.Value.X>tabletBar.ActualWidth/2;edgePress=null;tabletBar.ReleaseMouseCapture();
+            var delta=e.GetPosition(layout)-edgePress.Value;
+            if(!PullsIntoScreen(delta))return;
+            bool right=edgePress.Value.X>layout.ActualWidth/2;edgePress=null;layout.ReleaseMouseCapture();
             ShowTabletCenter(right);e.Handled=true;
         };
-        tabletBar.PreviewMouseLeftButtonUp+=(s,e)=>{
+        layout.PreviewMouseLeftButtonUp+=(s,e)=>{
+            if(!TabletActive)return;
             if(TabletDesktop.PromotedTouch(e,lastTouch)){e.Handled=true;return;}
             if(!edgePress.HasValue)return;
-            var p=edgePress.Value;edgePress=null;tabletBar.ReleaseMouseCapture();e.Handled=true;
-            if((e.GetPosition(tabletBar)-p).Length<14){
-                tapBar(p.X>tabletBar.ActualWidth/2);
+            var p=edgePress.Value;edgePress=null;layout.ReleaseMouseCapture();e.Handled=true;
+            if((e.GetPosition(layout)-p).Length<14){
+                tapBar(p);
             }
         };
-        tabletBar.LostMouseCapture+=(s,e)=>{if(edgeFinger==null)edgePress=null;};
+        layout.LostMouseCapture+=(s,e)=>{if(edgeFinger==null)edgePress=null;};
         Loaded+=(s,e)=>TrayGlass.Warm(TrayHandle());
-        Read();UpdateStatus();
+        SizeChanged+=(s,e)=>{if(!IsEmbedded&&e.WidthChanged)UpdateBottomWidth();};
+        Read();UpdateStatus();InitializeBottomMotion();
     }
     static System.Windows.Media.Effects.DropShadowEffect TextShadow(){
         return new System.Windows.Media.Effects.DropShadowEffect{Color=Colors.Black,Opacity=.92,BlurRadius=4,ShadowDepth=1};
@@ -347,27 +579,37 @@ internal sealed class ShellBars : Window {
         System.Windows.Automation.AutomationProperties.SetName(label,name);
     }
 
-    internal bool PanelOpen {get{return CenterOpen||panel!=null||UsingNativeTray||ContextMenu.IsOpen;}}
+    internal bool PanelOpen {get{return CenterOpen||panel!=null||UsingNativeTray||ContextMenu.IsOpen||statusMore.IsOpen;}}
     // Alpha zero makes empty parts of a layered HWND transparent to native hit testing.
     static readonly Brush BarHitSurface=new SolidColorBrush(Color.FromArgb(1,0,0,0));
     Color? barColor;
     internal void PaintBar(Color? color){
         if(barColor==color)return;
-        barColor=color;((Border)Content).Background=color.HasValue?(Brush)new SolidColorBrush(color.Value):BarHitSurface;
+        barColor=color;UpdateBarBrush();
     }
+    void UpdateBarBrush(){
+        var frame=(Border)Content;
+        if(!AtBottom){frame.Background=barColor.HasValue?(Brush)new SolidColorBrush(barColor.Value):BarHitSurface;return;}
+        LiquidGlass.TintBody(bottomGlass,barColor??PanelGlass.DockTint);
+        frame.Background=bottomGlass;
+    }
+    void OnDockTintChanged(Color value){if(AtBottom&&!barColor.HasValue)LiquidGlass.TintBody(bottomGlass,value);}
     internal void Dismiss(){
+        statusMore.IsOpen=false;
         if(panel!=null)panel.Close();
         RequestTray(false);
     }
     bool PointerOverBar(){
-        var p=Forms.Cursor.Position;var point=PointFromScreen(new Point(p.X,p.Y));
-        return point.X>=0 && point.X<ActualWidth && point.Y>=0 && point.Y<ActualHeight;
+        var surface=AnchorSurface;
+        if(!surface.IsVisible||PresentationSource.FromVisual(surface)==null)return false;
+        var p=Forms.Cursor.Position;var point=surface.PointFromScreen(new Point(p.X,p.Y));
+        return point.X>=0 && point.X<surface.ActualWidth && point.Y>=0 && point.Y<surface.ActualHeight;
     }
     IntPtr barHandle;
     volatile string livePanelTitle,pressedPanel;
     volatile bool pressedTray;
     internal void RecordPress(IntPtr root){
-        if(root!=barHandle)return;
+        if(root!=barHandle&&root!=dockHandle)return;
         pressedPanel=livePanelTitle;pressedTray=wantTray&&(trayBusy||needsTrayRetry||TrayVisible());
     }
     static IntPtr TrayHandle(){
@@ -420,11 +662,43 @@ internal sealed class ShellBars : Window {
     }
     internal static bool TrayVisible(){var w=TrayHandle();return w!=IntPtr.Zero&&Desktop.IsWindowVisible(w);}
     internal void PointerDown(IntPtr root){
-        var bar=new WindowInteropHelper(this).Handle;
-        if(root==bar||printerTile!=null&&root==new WindowInteropHelper(printerTile).Handle||(trayGlass!=null&&root==trayGlass.Handle))return;
+        if(root==barHandle||IsEmbedded&&root==dockHandle&&PointerOverBar()||
+            printerTile!=null&&root==new WindowInteropHelper(printerTile).Handle||(trayGlass!=null&&root==trayGlass.Handle))return;
         pressedPanel=null;pressedTray=false;
         if(panel!=null && root!=new WindowInteropHelper(panel).Handle)Frost.Retract(panel);
         if(wantTray && root!=TrayHandle())RequestTray(false);
+    }
+    Point FlyoutEdge(){
+        var surface=BarBackdrop;
+        return surface.PointToScreen(new Point(surface.ActualWidth-6,AtBottom?-5:surface.ActualHeight+5));
+    }
+    // Calculate in monitor pixels so WPF panels and the Explorer input window share an anchor.
+    internal System.Drawing.Rectangle PopupBounds(FrameworkElement anchor,int width,int height){
+        var monitor=Forms.Screen.FromHandle(HostHandle).Bounds;
+        var edge=FlyoutEdge();
+        double x=edge.X-width,y=edge.Y;
+        if(AtBottom){
+            var source=anchor??(trayButton.IsVisible?trayButton:moreButton);
+            if(source!=null&&source.IsVisible&&source.IsLoaded)
+                x=source.PointToScreen(new Point(source.ActualWidth/2,0)).X-width/2.0;
+            y-=height;
+        }
+        int left=Math.Max(monitor.Left,Math.Min((int)Math.Round(x),monitor.Right-width));
+        int top=Math.Max(monitor.Top,Math.Min((int)Math.Round(y),monitor.Bottom-height));
+        return new System.Drawing.Rectangle(left,top,width,height);
+    }
+    double PlacePanel(Window win,FrameworkElement anchor){
+        var target=PresentationSource.FromVisual(AnchorSurface).CompositionTarget;
+        var pixels=target.TransformToDevice.Transform(new Vector(win.Width,win.Height));
+        var monitor=Forms.Screen.FromHandle(HostHandle).Bounds;
+        double edge=FlyoutEdge().Y;
+        double available=Math.Max(1,Math.Floor(AtBottom?edge-monitor.Top:monitor.Bottom-edge));
+        double fit=Math.Min(1,Math.Min(monitor.Width/pixels.X,available/pixels.Y));
+        win.Width*=fit;win.Height*=fit;
+        var bounds=PopupBounds(anchor,(int)Math.Ceiling(pixels.X*fit),(int)Math.Ceiling(pixels.Y*fit));
+        var origin=target.TransformFromDevice.Transform(new Point(bounds.Left,bounds.Top));
+        win.Left=origin.X;win.Top=origin.Y;
+        return fit;
     }
     void Panel(string title,FrameworkElement anchor){
         string source=System.Windows.Automation.AutomationProperties.GetName(anchor);
@@ -436,25 +710,36 @@ internal sealed class ShellBars : Window {
         if(StartIsForeground())MediaKey(0x1B);
         bool quick=title=="控制中心";
         var win=new Window{Title=title,Width=quick?350:title=="日历"?356:292,Height=quick?335:title=="日历"?402:158,WindowStyle=WindowStyle.None,AllowsTransparency=true,
-            Background=Brushes.Transparent,ShowInTaskbar=false,Topmost=true,ResizeMode=ResizeMode.NoResize,Owner=this,WindowStartupLocation=WindowStartupLocation.Manual};
+            Background=Brushes.Transparent,ShowInTaskbar=false,Topmost=true,ResizeMode=ResizeMode.NoResize,Owner=HostWindow,WindowStartupLocation=WindowStartupLocation.Manual};
         bool powerMenu=title==PowerMenu.Title;
+        double fit=1;
         FrameworkElement frame;
-        if(powerMenu){
-            var screen=Forms.Screen.FromHandle(barHandle).Bounds;
-            var toDip=PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice;
+        if(powerMenu&&!AtBottom){
+            var screen=Forms.Screen.FromHandle(HostHandle).Bounds;
+            var toDip=PresentationSource.FromVisual(AnchorSurface).CompositionTarget.TransformFromDevice;
             var origin=toDip.Transform(new Point(screen.Left,screen.Top));
             var size=toDip.Transform(new Vector(screen.Width,screen.Height));
             win.Left=origin.X;win.Top=origin.Y;win.Width=size.X;win.Height=size.Y;
             frame=PowerMenu.Create(PowerMenu.IsPwrHibernateAllowed(),(name,args)=>{
                 win.Close();PowerMenu.Run(name,args);
             },win.Close);
+        }else if(powerMenu){
+            win.Width=560;win.Height=218;
+            fit=PlacePanel(win,anchor);
+            var surface=Frost.Frame(win,HostWindow,PanelGlass.DockTint,new Thickness(6));
+            surface.Child=PowerMenu.CreateCompact(PowerMenu.IsPwrHibernateAllowed(),(name,args)=>{
+                win.Close();PowerMenu.Run(name,args);
+            },()=>Frost.Retract(win));
+            frame=surface;
         }else{
-            win.Left=Left+ActualWidth-win.Width-8;win.Top=Top+Height+5;
+            fit=PlacePanel(win,anchor);
             var appearance=quick?PanelAppearance.Read(GlassPanel.ControlCenter):null;
-            var surface=Frost.Frame(win,this,PanelGlass.DockTint,new Thickness(18),quick,appearance:appearance);
+            var surface=Frost.Frame(win,HostWindow,PanelGlass.DockTint,new Thickness(18),quick,appearance:appearance);
             frame=surface;
             if(quick){
-                var wash=new Border{CornerRadius=new CornerRadius(21),Margin=new Thickness(2),Padding=new Thickness(16),Child=new QuickControls(win,appearance)};
+                var first=anchor==bottomLabels[net]?QuickControls.StartPage.Wifi:anchor==bottomLabels[bluetooth]?QuickControls.StartPage.Bluetooth:
+                    anchor==bottomLabels[audio]?QuickControls.StartPage.Sound:QuickControls.StartPage.Home;
+                var wash=new Border{CornerRadius=new CornerRadius(21),Margin=new Thickness(2),Padding=new Thickness(16),Child=new QuickControls(win,appearance,first)};
                 wash.SetResourceReference(Border.BackgroundProperty,"QuickPanelTint");
                 surface.Padding=new Thickness(0);surface.Child=wash;
             }
@@ -470,12 +755,16 @@ internal sealed class ShellBars : Window {
                 stack.Children.Add(QuickControls.ActionButton(title=="日历"?"通知设置":"电源和电池设置",()=>{win.Close();Process.Start("explorer.exe",title=="日历"?"ms-settings:notifications":"ms-settings:powersleep");}));
             }
         }
+        if(fit<1){
+            frame.Width=win.Width/fit;frame.Height=win.Height/fit;
+            frame.LayoutTransform=new ScaleTransform(fit,fit);
+        }
         win.Content=new Grid{ClipToBounds=true,Children={frame}};
         panel=win;livePanelTitle=source;
         win.Closed+=(s,e)=>{if(panel==win){panel=null;livePanelTitle=null;}};
         win.Deactivated+=(s,e)=>{if(win.IsVisible && !PointerOverBar())Frost.Retract(win);};
         win.PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Escape){e.Handled=true;Frost.Retract(win);}};
-        if(!powerMenu)Frost.Reveal(win,frame,true);
+        if(!powerMenu||AtBottom)Frost.Reveal(win,frame,!AtBottom);
         win.Show();win.Activate();
     }
     internal static void MediaKey(byte key){keybd_event(key,0,0,UIntPtr.Zero);keybd_event(key,0,2,UIntPtr.Zero);}
@@ -520,16 +809,25 @@ internal sealed class ShellBars : Window {
             string target=name;bool cloud=name.StartsWith("OneDrive",StringComparison.OrdinalIgnoreCase);
             var label=new TextBlock{Text=cloud?"\uE753":name.Substring(0,1),FontFamily=new FontFamily(cloud?"Segoe MDL2 Assets":"Segoe UI"),FontSize=13,Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center};
             var icon=new Border{Width=21,Height=21,CornerRadius=new CornerRadius(6),Margin=new Thickness(2,0,2,0),Background=new SolidColorBrush(Color.FromRgb(64,116,161)),Child=label,ToolTip=name,Cursor=Cursors.Hand};
-            icon.MouseLeftButtonUp+=(s,e)=>{closeLauncher();Dismiss();OpenTrayApp(target);};appIcons.Children.Add(icon);
+            if(AtBottom){
+                icon.IsHitTestVisible=false;
+                var hit=new Button{Content=icon,Height=36,Width=30,Template=cellTemplate,Style=new Style(typeof(Button)),
+                    Cursor=Cursors.Hand,ToolTip=name,VerticalAlignment=VerticalAlignment.Center};
+                AutomationProperties.SetName(hit,name);
+                hit.Click+=(s,e)=>{closeLauncher();Dismiss();OpenTrayApp(target,hit);};appIcons.Children.Add(hit);
+            }else{
+                icon.MouseLeftButtonUp+=(s,e)=>{closeLauncher();Dismiss();OpenTrayApp(target,icon);};appIcons.Children.Add(icon);
+            }
         }
+        if(AtBottom)UpdateBottomWidth();
     }
     [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr w,IntPtr after,int x,int y,int cx,int cy,uint flags);
-    async void OpenTrayApp(string name){
+    async void OpenTrayApp(string name,FrameworkElement anchor=null){
         AutomationElement el;if(!buttons.TryGetValue(name,out el))return;
         var before=new HashSet<IntPtr>();Desktop.EnumWindows((w,p)=>{if(Desktop.IsWindowVisible(w))before.Add(w);return true;},IntPtr.Zero);
         Invoke(el);
-        var screen=Forms.Screen.PrimaryScreen.Bounds;var anchor=PointToScreen(new Point(Width-8,Height+5));
-        for(int i=0;i<22 && IsVisible;i++){
+        var screen=Forms.Screen.FromHandle(HostHandle).Bounds;
+        for(int i=0;i<22 && SurfaceVisible;i++){
             await System.Threading.Tasks.Task.Delay(60);
             Desktop.EnumWindows((w,p)=>{
                 Desktop.Rect b;if(before.Contains(w)||!Desktop.IsWindowVisible(w)||!Desktop.GetWindowRect(w,out b))return true;
@@ -537,8 +835,10 @@ internal sealed class ShellBars : Window {
                 if(width<120||height<70||width>screen.Width*.55||height>screen.Height*.85||b.Bottom<screen.Bottom-screen.Height*.15||b.Right<screen.Right-screen.Width*.3)return true;
                 int pid;Desktop.GetWindowThreadProcessId(w,out pid);string proc;
                 try{using(var app=Process.GetProcessById(pid))proc=app.ProcessName;}catch(ArgumentException){return true;}
-                if(name.IndexOf(proc,StringComparison.OrdinalIgnoreCase)>=0||proc=="ShellExperienceHost")
-                    SetWindowPos(w,IntPtr.Zero,Math.Max(screen.Left,(int)anchor.X-width),(int)anchor.Y,0,0,0x15);
+                if(name.IndexOf(proc,StringComparison.OrdinalIgnoreCase)>=0||proc=="ShellExperienceHost"){
+                    var dest=PopupBounds(anchor,width,height);
+                    SetWindowPos(w,IntPtr.Zero,dest.Left,dest.Top,0,0,0x15);
+                }
                 return true;
             },IntPtr.Zero);
         }
@@ -581,12 +881,12 @@ internal sealed class ShellBars : Window {
         if(!wantTray||name==null||!TrayVisible()||!Desktop.GetWindowRect(TrayHandle(),out r)){ClosePrinterTile();return;}
         if(printerTile!=null&&name==printerName)return;
         ClosePrinterTile();printerName=name;
-        printerTile=new Window{Owner=this,Title="打印任务",WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
+        printerTile=new Window{Owner=HostWindow,Title="打印任务",WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
             AllowsTransparency=true,ShowInTaskbar=false,ShowActivated=false,Topmost=true,Background=Brushes.Transparent};
-        var scale=PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice;
-        var pos=scale.Transform(new Point(r.Left,r.Bottom));printerTile.Left=pos.X;printerTile.Top=pos.Y;
+        var scale=PresentationSource.FromVisual(AnchorSurface).CompositionTarget.TransformFromDevice;
+        var pos=scale.Transform(new Point(r.Left,AtBottom?r.Top:r.Bottom));printerTile.Left=pos.X;printerTile.Top=AtBottom?pos.Y-40:pos.Y;
         printerTile.Width=42;printerTile.Height=40;
-        var surface=Frost.Frame(printerTile,this,PanelGlass.DockTint,new Thickness(2),appearance:PanelAppearance.Read(GlassPanel.Tray));
+        var surface=Frost.Frame(printerTile,HostWindow,PanelGlass.DockTint,new Thickness(2),appearance:PanelAppearance.Read(GlassPanel.Tray));
         var button=QuickControls.ActionButton("\uE749",()=>{RequestTray(false);OpenTrayApp(name);});
         button.FontFamily=new FontFamily("Segoe MDL2 Assets");button.ToolTip=name;
         AutomationProperties.SetName(button,name);surface.Child=button;printerTile.Content=surface;
@@ -595,7 +895,7 @@ internal sealed class ShellBars : Window {
     void SetTrayIntent(bool show){
         if(wantTray==show)return;
         wantTray=show;if(!show){StopClassicTrayTracking();ClosePrinterTile();}
-        double angle=show?180:0;
+        double angle=show!=AtBottom?180:0;
         var duration=TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?165:0);
         trayArrow.AnimateAtDisplayRate(RotateTransform.AngleProperty,new System.Windows.Media.Animation.DoubleAnimation(trayArrow.Angle,angle,duration));
     }
@@ -623,7 +923,7 @@ internal sealed class ShellBars : Window {
         ReleasePreparation();preparingTray=w;
         if(w!=IntPtr.Zero && !TrayGlass.Suppress(w))MaskUnshapedTray(w);
     }
-    bool CurrentTrayRequest(int request){return IsVisible && request==trayRequest;}
+    bool CurrentTrayRequest(int request){return (SurfaceVisible||!wantTray) && request==trayRequest;}
     async Task<bool> InvokeChevron(bool show,int request){
         // UI Automation can block inside Explorer. Isolate that call so abandoning
         // a request cannot leave a worker waiting to toggle a later tray.
@@ -666,7 +966,7 @@ internal sealed class ShellBars : Window {
     }
     void PositionClassicTray(){
         Desktop.Rect rect;
-        if(!wantTray||!IsVisible||classicTray==IntPtr.Zero||!Desktop.IsWindowVisible(classicTray)||
+        if(!wantTray||!SurfaceVisible||classicTray==IntPtr.Zero||!Desktop.IsWindowVisible(classicTray)||
            !IsClassicTray(classicTray)||!Desktop.GetWindowRect(classicTray,out rect)){
             StopClassicTrayTracking();return;
         }
@@ -755,10 +1055,10 @@ internal sealed class ShellBars : Window {
                 try{await ChangeTray(wantTray,request);}
                 catch(System.ComponentModel.Win32Exception){if(wantTray)OfferTrayRetry();else ClearTrayGlass();}
                 finally{if(request==trayRequest||!TrayVisible())ReleasePreparation();}
-            }while(IsVisible&&request!=trayRequest);
+            }while((SurfaceVisible||!wantTray)&&request!=trayRequest);
         }finally{
 
-            trayBusy=false;SetTrayIntent(IsVisible&&(needsTrayRetry||TrayVisible()));
+            trayBusy=false;SetTrayIntent(SurfaceVisible&&(needsTrayRetry||TrayVisible()));
         }
     }
     static void Invoke(AutomationElement el){
@@ -778,47 +1078,63 @@ internal sealed class ShellBars : Window {
         var p=Forms.SystemInformation.PowerStatus;power.Text=p.BatteryLifePercent>=0&&p.BatteryLifePercent<=1?String.Format("▰ {0:0}%",p.BatteryLifePercent*100):"电源";
         if(ticks%3==1 && !checkingDevices)RefreshDevices();
         if(ticks%8==1 && !readingRadio)RefreshBluetooth();
-        time.Text=DateTime.Now.ToString("HH:mm");
-        if(tablet!=null){
-            tabletDate.Text=DateTime.Now.ToString("HH:mm   M月d日 ddd",System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
-            tabletStatus.Text="控制中心   ﹀   "+power.Text;
-        }
+        UpdateClock();
+    }
+    void UpdateClock(){
+        var now=DateTime.Now;
+        time.Text=now.ToString(AtBottom?"HH:mm\nyyyy/MM/dd":"HH:mm",System.Globalization.CultureInfo.InvariantCulture);
+        tabletDate.Text=now.ToString(AtBottom?"HH:mm\nM月d日":"HH:mm   M月d日 ddd",System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
+        tabletStatus.Text=AtBottom&&IsEmbedded&&dockHost.ActualWidth<220?"▴":(AtBottom?"控制中心   ▴   ":"控制中心   ﹀   ")+power.Text;
     }
     async void RefreshBluetooth(){
         readingRadio=true;
+        string status="蓝牙状态不可用";
         try{
             var radios=await Desktop.Result<IReadOnlyList<Windows.Devices.Radios.Radio>>(Windows.Devices.Radios.Radio.GetRadiosAsync());
             var radio=radios.FirstOrDefault(r=>r.Kind==Windows.Devices.Radios.RadioKind.Bluetooth);
             if(radio!=null){
                 bool enabled=radio.State==Windows.Devices.Radios.RadioState.On;
                 bluetooth.Opacity=enabled?1:.55;
-                bluetooth.ToolTip=(enabled?"蓝牙已开启":"蓝牙已关闭")+" · 点击打开控制中心";
-            }
-        }catch(Exception){bluetooth.ToolTip="蓝牙设备 · 控制中心";}finally{readingRadio=false;}
+                status=enabled?"蓝牙已开启":"蓝牙已关闭";
+                bluetooth.ToolTip=status+" · 打开控制中心";
+            }else status="未检测到蓝牙适配器";
+        }catch(Exception){bluetooth.ToolTip="蓝牙设备 · 控制中心";}
+        finally{bottomLabels[bluetooth].ToolTip=status+" · 查看蓝牙设备";readingRadio=false;}
+    }
+    static System.Windows.Documents.InlineUIContainer WifiMark(){
+        var arcs=new System.Windows.Shapes.Path{
+            Data=Geometry.Parse("M1,5 Q8,-0.5 15,5 M3.4,8 Q8,4 12.6,8 M5.8,11 Q8,9.1 10.2,11 M8,13.5 L8.1,13.5"),
+            Stroke=Brushes.White,StrokeThickness=1.7,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
+            Width=17,Height=16,IsHitTestVisible=false};
+        return new System.Windows.Documents.InlineUIContainer(arcs){BaselineAlignment=BaselineAlignment.Center};
     }
     async void RefreshDevices(){
         checkingDevices=true;
         try{
             var state=await System.Threading.Tasks.Task.Run(()=>{
-            string network;
+            string network="\uE774",connection="Wi-Fi 状态不可用";
+            bool wireless=false;
             try{
                 var profile=NetworkInformation.GetInternetConnectionProfile();
-                bool online=profile!=null && profile.GetNetworkConnectivityLevel()==NetworkConnectivityLevel.InternetAccess;
+                var level=profile==null?NetworkConnectivityLevel.None:profile.GetNetworkConnectivityLevel();
+                bool online=level==NetworkConnectivityLevel.InternetAccess;
+                wireless=level!=NetworkConnectivityLevel.None&&profile.IsWlanConnectionProfile;
                 network=online?(profile.IsWlanConnectionProfile?"\uE701":"\uE839"):"\uE774";
-            }catch(Exception){network="\uE774";}
-            return new[]{network,AudioStatus.Glyph()};
+                if(wireless)connection=online?"Wi-Fi 已连接":"Wi-Fi 已连接，互联网访问受限";
+                else if(level==NetworkConnectivityLevel.None)connection="当前未连接网络";
+                else if(profile.IsWwanConnectionProfile)connection="当前使用移动网络";
+                else if(profile.NetworkAdapter!=null&&profile.NetworkAdapter.IanaInterfaceType==6)connection="当前使用以太网";
+                else connection="当前使用其他网络连接";
+            }catch(Exception){}
+            return Tuple.Create(network,wireless,connection,AudioStatus.Glyph());
             });
-            if(networkGlyph!=state[0]){
-                networkGlyph=state[0];net.Inlines.Clear();
-                if(networkGlyph=="\uE701"){
-                    var arcs=new System.Windows.Shapes.Path{
-                        Data=Geometry.Parse("M1,5 Q8,-0.5 15,5 M3.4,8 Q8,4 12.6,8 M5.8,11 Q8,9.1 10.2,11 M8,13.5 L8.1,13.5"),
-                        Stroke=Brushes.White,StrokeThickness=1.7,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
-                        Width=17,Height=16,IsHitTestVisible=false};
-                    net.Inlines.Add(new System.Windows.Documents.InlineUIContainer(arcs){BaselineAlignment=BaselineAlignment.Center});
-                }else net.Text=networkGlyph;
+            if(networkGlyph!=state.Item1){
+                networkGlyph=state.Item1;net.Inlines.Clear();
+                if(networkGlyph=="\uE701")net.Inlines.Add(WifiMark());else net.Text=networkGlyph;
             }
-            audio.Text=state[1];
+            bottomWifi.Opacity=state.Item2?1:.58;
+            bottomWifi.ToolTip=state.Item3+" · 查看 Wi-Fi 网络";
+            audio.Text=state.Item4;
         }finally{checkingDevices=false;}
     }
 }

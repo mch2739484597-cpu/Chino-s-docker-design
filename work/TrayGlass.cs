@@ -123,9 +123,9 @@ internal sealed class TrayGlass : IDisposable {
         if(SetLayeredWindowAttributes(w,0,1,2))return true;
         Restore(w);return false;
     }
-    internal static void AnimateIn(Border frame,long elapsed){
+    internal static void AnimateIn(Border frame,long elapsed,bool fromBottom=false){
         var zoom=new ScaleTransform();var shift=new TranslateTransform();
-        frame.RenderTransformOrigin=new Point(.85,0);
+        frame.RenderTransformOrigin=new Point(.85,fromBottom?1:0);
         frame.RenderTransform=new TransformGroup{Children={zoom,shift}};
         if(!DockSettings.AnimationsEnabled||elapsed>=160)return;
         double remainder=1-elapsed/160.0,offset=remainder*remainder;
@@ -133,17 +133,20 @@ internal sealed class TrayGlass : IDisposable {
         var ease=new QuadraticEase{EasingMode=EasingMode.EaseOut};
         zoom.AnimateAtDisplayRate(ScaleTransform.ScaleXProperty,new DoubleAnimation(1-.025*offset,1,duration){EasingFunction=ease});
         zoom.AnimateAtDisplayRate(ScaleTransform.ScaleYProperty,new DoubleAnimation(1-.025*offset,1,duration){EasingFunction=ease});
-        shift.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(-8*offset,0,duration){EasingFunction=ease});
+        shift.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation((fromBottom?8:-8)*offset,0,duration){EasingFunction=ease});
     }
     internal TrayGlass(Window owner,Color tint){
         this.owner=owner;this.tint=tint;
-        dpi=PresentationSource.FromVisual(owner).CompositionTarget.TransformToDevice.M11;
+        dpi=PresentationSource.FromVisual(HostWindow).CompositionTarget.TransformToDevice.M11;
         timer.Tick+=(s,e)=>Tick();
     }
+    Window HostWindow {get{var bar=owner as ShellBars;return bar==null?owner:bar.HostWindow;}}
     internal Drawing.Rectangle Destination(int width,int height){
         return Destination(owner,width,height);
     }
     internal static Drawing.Rectangle Destination(Window owner,int width,int height){
+        var bar=owner as ShellBars;
+        if(bar!=null)return bar.PopupBounds(null,width,height);
         var p=owner.PointToScreen(new Point(owner.ActualWidth-6,owner.ActualHeight+5));
         var monitor=System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(owner).Handle).Bounds;
         int left=Math.Max(monitor.Left,Math.Min((int)p.X-width,monitor.Right-width));
@@ -152,7 +155,7 @@ internal sealed class TrayGlass : IDisposable {
     }
     void View(Drawing.Rectangle rect){
         if(window==null){
-            window=new Window{Title="Chino Docker design 托盘",Owner=owner,ShowActivated=false,ShowInTaskbar=false,Topmost=true,
+            window=new Window{Title="Chino Docker design 托盘",Owner=HostWindow,ShowActivated=false,ShowInTaskbar=false,Topmost=true,
                 ResizeMode=ResizeMode.NoResize,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent};
             window.Closed+=(s,e)=>{disposed=true;timer.Stop();};
         }
@@ -179,7 +182,8 @@ internal sealed class TrayGlass : IDisposable {
         frame.Opacity=0;
         window.ContentRendered+=(s,e)=>{
             if(!Active)return;
-            AnimateIn(frame,0);frame.Opacity=1;
+            var bar=owner as ShellBars;
+            AnimateIn(frame,0,bar!=null&&bar.AtBottom);frame.Opacity=1;
         };
         window.Show();
     }
