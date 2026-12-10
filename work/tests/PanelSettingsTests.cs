@@ -28,7 +28,7 @@ internal static class PanelSettingsTests {
     [DllImport("advapi32.dll")] static extern int RegOverridePredefKey(IntPtr root,IntPtr key);
     static void Check(bool pass,string label){if(!pass)throw new Exception(label);}
     static void Success(int status){if(status!=0)throw new Win32Exception(status);}
-    static void PrivateRegistry(string path,Action test){
+    internal static void PrivateRegistry(string path,Action test){
         IntPtr raw;Success(ORCreateHive(out raw));
         try{
             string sid=WindowsIdentity.GetCurrent().User.Value;
@@ -61,11 +61,17 @@ internal static class PanelSettingsTests {
     }
     static void Preferences(Assembly a){
         var win=Settings(a);
+        var edge=Named<ComboBox>(win,"状态栏位置");
+        Check(edge.SelectedIndex==0,"legacy status bar stays at top");
+        edge.SelectedIndex=1;
         var location=Named<ComboBox>(win,"通知显示位置");
         Check(location.SelectedIndex==0,"legacy notification default");
         location.SelectedIndex=1;win.Close();win=Settings(a);
         location=Named<ComboBox>(win,"通知显示位置");
         Check(location.SelectedIndex==1,"island preference persisted");location.SelectedIndex=0;
+        edge=Named<ComboBox>(win,"状态栏位置");
+        Check(edge.SelectedIndex==1,"bottom edge survived reopening and notification edits");
+        edge.SelectedIndex=0;
         var panels=Named<ComboBox>(win,"选择面板");
         var alpha=Named<Slider>(win,"透明度");var frost=Named<Slider>(win,"磨砂强度");
         var fields=new[]{"StartMenu","Applications","Tray","ControlCenter"};
@@ -83,6 +89,7 @@ internal static class PanelSettingsTests {
         Check(mode.Items.Cast<string>().SequenceEqual(new[]{"关闭","普通启动","优先启动"}),"startup choices");
         mode.SelectedIndex=1;win.Close();
         win=Settings(a);panels=Named<ComboBox>(win,"选择面板");
+        Check(Named<ComboBox>(win,"状态栏位置").SelectedIndex==0,"return to top persisted");
         alpha=Named<Slider>(win,"透明度");frost=Named<Slider>(win,"磨砂强度");
         Check(Named<ComboBox>(win,"开机自启动").SelectedIndex==1,"normal persisted");
         for(int i=0;i<4;i++){panels.SelectedIndex=i;Check(alpha.Value==i*30&&frost.Value==100-i*20,"reopen "+fields[i]);}

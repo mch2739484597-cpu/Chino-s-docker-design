@@ -1,0 +1,240 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+internal static class MergedBarTests {
+    const BindingFlags Members=BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.Instance;
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out System.Drawing.Point point);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window,uint flags);
+    static readonly string[] Devices={"Wi-Fi","蓝牙设备","声音输出"};
+    static readonly string[] Labels=new[]{"HardwareBrand","所有托盘图标","日历和通知","控制中心","电池和电源","电源菜单"}.Concat(Devices).ToArray();
+    static object Field(object o,string name){return o.GetType().GetField(name,Members).GetValue(o);}
+    static void Check(bool ok,string message){if(!ok)throw new InvalidOperationException(message);}
+    static void Wait(int ms=100){
+        var frame=new DispatcherFrame();
+        var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(ms)};
+        timer.Tick+=(s,e)=>{timer.Stop();frame.Continue=false;};
+        timer.Start();Dispatcher.PushFrame(frame);
+    }
+    static IEnumerable<FrameworkElement> Elements(DependencyObject root){
+        var f=root as FrameworkElement;if(f!=null)yield return f;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+            foreach(var child in Elements(VisualTreeHelper.GetChild(root,i)))yield return child;
+    }
+    static FrameworkElement Named(Window w,string name){
+        var c=Elements(w).FirstOrDefault(e=>e.IsVisible&&(AutomationProperties.GetName(e)==name||AutomationProperties.GetAutomationId(e)==name));
+        Check(c!=null,"Missing visible control "+name+" under "+w.Title);
+        return c;
+    }
+    static Rect Bounds(FrameworkElement f){
+        return new Rect(f.PointToScreen(new Point()),f.PointToScreen(new Point(f.ActualWidth,f.ActualHeight)));
+    }
+    static double Middle(Rect r){return r.Top+r.Height/2;}
+    static void VerifyMerged(Window dock,Window status){
+        var shellHandle=new WindowInteropHelper(status).Handle;
+        Check(!status.IsVisible&&(shellHandle==IntPtr.Zero||!IsWindowVisible(shellHandle)),"Second status window is visible");
+        var glass=(FrameworkElement)Field(dock,"shelf");
+        var region=Bounds(glass);
+        region.Inflate(1,1);
+        var names=Labels.Select(id=>Named(dock,id)).ToList();
+        var appTiles=((IEnumerable<FrameworkElement>)Field(dock,"tiles")).Where(e=>e.IsVisible).ToList();
+        Check(appTiles.Count>=4,"Missing Dock application tiles");
+        var iconLine=Middle(Bounds(appTiles[0]));
+        double scale=PresentationSource.FromVisual(dock).CompositionTarget.TransformToDevice.M22;
+        foreach(var element in names.Concat(appTiles)){
+            var rect=Bounds(element);
+            Check(Window.GetWindow(element)==dock && rect.Width>0 && rect.Height>0 && region.Contains(rect),
+                "Control outside glass: "+element.GetType().Name+" "+AutomationProperties.GetName(element)+" "+rect+" glass "+region);
+            Check(Math.Abs(Middle(rect)-iconLine)<=2.1*scale,
+                "Vertical misalignment of "+AutomationProperties.GetName(element)+": "+Middle(rect)+" vs icons "+iconLine);
+        }
+        var controls=names.Select(Bounds).ToArray();
+        foreach(var icon in appTiles.Select(Bounds))
+            Check(controls.All(c=>!Rect.Intersect(c,icon).HasArea()),"Status control overlaps app icon");
+        Check(!Elements(dock).OfType<TextBlock>().Any(t=>t.IsVisible&&(t.Text=="应用"||t.Text=="文件")),
+            "Top-only application/file labels are present inside the bottom Dock");
+        AssertDeviceHitTargets(dock);
+        var wifi=(TextBlock)Field(status,"bottomWifi");
+        Check(wifi.IsVisible&&wifi.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any(i=>i.Child is System.Windows.Shapes.Path),
+            "The dedicated bottom Wi-Fi wave icon is missing");
+        Console.WriteLine("PASS single visible glass and host HWND, "+appTiles.Count+" app icons, all status controls within 2.1 DIP of icon center");
+    }
+    static bool HasArea(this Rect rect){return !rect.IsEmpty&&rect.Width>.5&&rect.Height>.5;}
+    static void AssertDeviceHitTargets(Window w){
+        var bounds=new List<Rect>();
+        foreach(string label in Devices){
+            var element=Named(w,label);
+            var b=Bounds(element);
+            Check(b.Width>0&&b.Height>0&&element.IsEnabled,"Unusable device button: "+label);
+            var center=w.PointFromScreen(new Point(b.Left+b.Width/2,Middle(b)));
+            var hit=w.InputHitTest(center) as DependencyObject;
+            while(hit!=null&&hit!=element)hit=VisualTreeHelper.GetParent(hit);
+            Check(hit==element,"Device button does not receive pointer hits: "+label);
+            Check(bounds.All(other=>!Rect.Intersect(other,b).HasArea()),"Device buttons overlap: "+label);
+            bounds.Add(b);
+        }
+    }
+    static void Click(FrameworkElement f){
+        if(f is Button)((Button)f).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        else f.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+    }
+    static void Menus(Window dock,Window status){
+        foreach(var pair in new[]{new[]{"日历和通知","日历"},new[]{"控制中心","控制中心"},new[]{"电池和电源","电源"},new[]{"电源菜单","电源菜单"}}.Concat(Devices.Select(d=>new[]{d,"控制中心"}))){
+            Click(Named(dock,pair[0]));Wait();
+            var popup=(Window)Field(status,"panel");
+            Check(popup!=null&&popup.IsVisible&&popup.Owner==dock&&popup.Title==pair[1],"Missing merged menu: "+pair[1]);
+            if(Devices.Contains(pair[0])){
+                var detail=pair[0]=="蓝牙设备"?"蓝牙":pair[0];
+                Check(Elements(popup).OfType<TextBlock>().Any(t=>t.IsVisible&&t.Text==detail&&t.FontSize>=18),"Missing device detail header: "+detail);
+                if(detail=="声音输出"){
+                    Check(Named(popup,"音量") is Slider,"Sound output has no volume slider");
+                    Check(Elements(popup).OfType<Button>().Any(b=>b.IsVisible&&(AutomationProperties.GetName(b)=="静音"||AutomationProperties.GetName(b)=="取消静音")),
+                        "Sound output has no mute button");
+                }
+                Click(Named(popup,"返回控制中心"));
+                for(int i=0;i<3;i++)Wait();
+                Check(Elements(popup).OfType<TextBlock>().Any(t=>t.IsVisible&&t.Text=="控制中心"&&t.FontSize>=18),"Failed to return from "+detail);
+            }
+            var panelBounds=Bounds(popup);
+            var glassBounds=Bounds((FrameworkElement)Field(dock,"shelf"));
+            Check(panelBounds.Bottom<=glassBounds.Top+2,"Popup covers shared glass: "+pair[1]+" panel="+panelBounds+" shelf="+glassBounds);
+            popup.Close();Wait();
+        }
+        Console.WriteLine("PASS all three device icons, calendar, control center and both power panels accept routed clicks");
+    }
+    static double Zoom(FrameworkElement element){
+        var presenter=Elements(element).OfType<ContentPresenter>().First();
+        var scale=presenter.RenderTransform as ScaleTransform;
+        return scale==null?1:scale.ScaleX;
+    }
+    static void RealHover(Window dock){
+        var icon=Named(dock,"蓝牙设备");
+        var b=Bounds(icon);
+        var point=new System.Drawing.Point((int)(b.Left+b.Width/2),(int)Middle(b));
+        Check(GetAncestor(WindowFromPoint(point),2)==new WindowInteropHelper(dock).Handle,"Preview covered at the real hover test point");
+        System.Drawing.Point old;
+        Check(GetCursorPos(out old),"Could not save original cursor");
+        try{
+            int away=(int)Bounds((FrameworkElement)Field(dock,"shelf")).Top-10;
+            Check(SetCursorPos(point.X,away),"Could not move pointer out of the preview grid");
+            Wait(500);
+            Check(Math.Abs(Zoom(icon)-1)<.01,"Status face initially enlarged");
+            Check(SetCursorPos(point.X,point.Y),"Could not move pointer into the preview");
+            var deadline=Stopwatch.StartNew();
+            while(Zoom(icon)<1.03&&deadline.ElapsedMilliseconds<1800)Wait(16);
+            Check(icon.IsMouseOver&&Zoom(icon)>=1.03,"Real mouse entry failed to start the rendering loop");
+            Wait(200);
+            Check(SetCursorPos(point.X,away),"Could not move pointer away from the preview");
+            deadline.Restart();
+            while(Math.Abs(Zoom(icon)-1)>.005&&deadline.ElapsedMilliseconds<1800)Wait(16);
+            Check(!icon.IsMouseOver&&Math.Abs(Zoom(icon)-1)<=.005,"Real mouse exit failed to restore the status icon");
+            Console.WriteLine("PASS physical pointer started and stopped status hover animation without a click");
+        }finally{SetCursorPos(old.X,old.Y);}
+    }
+    static void Hover(Window dock,Window status){
+        var step=status.GetType().GetMethod("StepBottomMotion",Members);
+        Check(step!=null,"Missing bottom status motion");
+        var layout=(FrameworkElement)Field(status,"barLayout");
+        Action<Point?> next=point=>step.Invoke(status,new object[]{point,1.0/60});
+        for(int i=0;i<120;i++)next(null);
+        foreach(var name in Labels){
+            var cell=Named(dock,name);
+            Check(cell is Button,"Status hit target is not a button: "+name);
+            var rect=Bounds(cell);
+            var center=cell.TranslatePoint(new Point(cell.ActualWidth/2,cell.ActualHeight/2),layout);
+            double rest=Zoom(cell);
+            var entering=new List<double>();
+            for(int i=0;i<80;i++){next(center);entering.Add(Zoom(cell));}
+            double peak=entering.Max();
+            Check(Math.Abs(rest-1)<.005&&peak>1.025&&entering[0]<peak-.005&&
+                entering.Select(v=>Math.Round(v,3)).Distinct().Count()>=4,"Missing gradual hover growth: "+name);
+            Check(rect==Bounds(cell),"Hover moved the button hit target: "+name);
+            if(name=="蓝牙设备"){
+                double adjacent=Zoom(Named(dock,"Wi-Fi")),distant=Zoom(Named(dock,"HardwareBrand"));
+                Check(adjacent>1.001&&adjacent<entering.Last()&&distant<adjacent,"Hover did not attenuate across adjacent status buttons");
+            }
+            var leaving=new List<double>();
+            for(int i=0;i<120;i++){next(null);leaving.Add(Zoom(cell));}
+            Check(leaving[0]>1.003&&leaving[0]<peak&&Math.Abs(leaving.Last()-1)<.005&&
+                leaving.Select(v=>Math.Round(v,3)).Distinct().Count()>=4,"Missing gradual hover return: "+name);
+        }
+        Console.WriteLine("PASS all nine fixed-area status buttons magnify and settle over multiple simulated display frames");
+    }
+    static void Inspect(string script,string screenshot){
+        string args="-NoProfile -ExecutionPolicy Bypass -File \""+script+"\" -InspectRunning -TargetProcessId "+Process.GetCurrentProcess().Id;
+        if(!String.IsNullOrEmpty(screenshot))args+=" -ScreenshotPath \""+screenshot+"\"";
+        var info=new ProcessStartInfo("powershell.exe",args){UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardError=true,RedirectStandardOutput=true,
+            StandardOutputEncoding=System.Text.Encoding.UTF8,StandardErrorEncoding=System.Text.Encoding.UTF8};
+        using(var p=Process.Start(info)){
+            var timeout=Stopwatch.StartNew();
+            while(!p.HasExited){
+                if(timeout.ElapsedMilliseconds>25000){p.Kill();throw new TimeoutException("Live automation read timed out");}
+                Wait();
+            }
+            Console.WriteLine(p.StandardOutput.ReadToEnd());
+            Check(p.ExitCode==0,"Live UIA failed: "+p.StandardError.ReadToEnd());
+        }
+    }
+    static void Test(Assembly asm,string script,string screenshot){
+        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
+        var dock=(Window)Activator.CreateInstance(asm.GetType("Dock"),new object[]{true});
+        try{
+            dock.Show();Wait();
+            dock.GetType().GetMethod("ShowSettings",Members).Invoke(dock,null);Wait();
+            var settings=(Window)Field(dock,"settingsWindow");
+            var edge=(ComboBox)Named(settings,"状态栏位置");
+            Check(edge.SelectedIndex==0,"Private registry should begin at top");
+            foreach(var index in new[]{1,0,1}){
+                edge.SelectedIndex=index;
+                for(int i=0;i<6;i++)Wait();
+                dock.UpdateLayout();
+                var status=(Window)Field(dock,"status");
+                if(index==1)VerifyMerged(dock,status);
+                else {
+                    Check(status.IsVisible&&Bounds(status).Top<Bounds(dock).Top,"Standalone status did not return to top");
+                    var step=status.GetType().GetMethod("StepBottomMotion",Members);
+                    Check(!(bool)step.Invoke(status,new object[]{new Point(40,15),1.0/60}),"Bottom motion remained active after returning to top");
+                    foreach(string label in Labels.Where(l=>l!="控制中心"))Named(status,label);
+                    var topWords=Elements(status).OfType<TextBlock>().Where(t=>t.IsVisible).ToList();
+                    Check(topWords.Any(t=>t.Text=="文件"),"Missing restored top file menu");
+                    var apps=topWords.Single(t=>t.Text=="应用");
+                    Click((FrameworkElement)VisualTreeHelper.GetParent(apps));Wait();
+                    var launcher=(Window)Field(dock,"launcher");Check(launcher!=null&&launcher.IsVisible,"Restored top application menu failed to open");
+                    launcher.Close();Wait();
+                    Check(!Elements(dock).Any(e=>AutomationProperties.GetAutomationId(e)=="HardwareBrand"),"Bottom brand remained in Dock after returning to top");
+                }
+            }
+            settings.Close();Wait();
+            Inspect(script,screenshot);
+            Hover(dock,(Window)Field(dock,"status"));
+            RealHover(dock);
+            Menus(dock,(Window)Field(dock,"status"));
+            Console.WriteLine("PASS settings selected bottom, top, bottom through its production change handler");
+        }finally{dock.Close();app.Shutdown();}
+    }
+    [STAThread] static int Main(string[] args){
+        try{
+            SetThreadDpiAwarenessContext(new IntPtr(-4));
+            var asm=Assembly.LoadFrom(args[0]);
+            PanelSettingsTests.PrivateRegistry(args[1],()=>Test(asm,args[2],args.Length>3?args[3]:null));
+            return 0;
+        }catch(Exception e){Console.Error.WriteLine(e);return 1;}
+    }
+}

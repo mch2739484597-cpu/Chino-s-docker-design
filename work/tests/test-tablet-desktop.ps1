@@ -388,6 +388,25 @@ try{
    if($window.IsVisible){throw 'Panel did not dismiss'}
    "$($window.Title) opened below the tablet bar and dismissed"
   }
+  $edge=$barType.GetMethod('SetBarEdge',$flags)
+  $edge.Invoke($bar,@($true))
+  $bar.Width=350;$bar.Left=[Windows.SystemParameters]::PrimaryScreenWidth-$bar.Width
+  $bar.Top=[Windows.SystemParameters]::PrimaryScreenHeight-$bar.Height-72
+  $pull=$barType.GetMethod('PullsIntoScreen',$flags)
+  if(!$pull.Invoke($bar,@([Windows.Vector]::new(0,-40))) -or $pull.Invoke($bar,@([Windows.Vector]::new(0,40)))){throw 'Bottom tablet gesture direction'}
+  foreach($controls in @($true,$false)){
+   $barType.GetMethod('ShowTabletCenter',$flags).Invoke($bar,@($controls))
+   $window=Field $bar tabletCenter
+   if(!$window.IsVisible -or $window.Left -ne 0 -or $window.Top -ne 0 -or [Math]::Abs($window.Height-$bar.Top) -gt 1){throw 'Bottom tablet panel geometry'}
+   if((Field $window handle).VerticalAlignment -ne 'Top' -or !(Field $window fromBottom)){throw 'Bottom tablet panel dismissal direction'}
+   $centerType.GetMethod('DismissPanel',$flags).Invoke($window,@())
+   Pump 280
+   if($window.IsVisible){throw 'Bottom tablet panel remained visible after dismissal'}
+  }
+  $edge.Invoke($bar,@($false))
+  $bar.Left=0;$bar.Top=0;$bar.Width=[Windows.SystemParameters]::PrimaryScreenWidth
+  if(!$pull.Invoke($bar,@([Windows.Vector]::new(0,40))) -or $pull.Invoke($bar,@([Windows.Vector]::new(0,-40)))){throw 'Top tablet gesture direction after switching back'}
+  'Bottom-edge notification and control panels open above an offset compact bar, and top-edge gestures restore.'
   $barType.GetMethod('RequestTablet',$flags).Invoke($bar,@($false))
   $position.Invoke($banners,@())
   Check-MenuAlignment
