@@ -16,6 +16,8 @@ using System.Windows.Threading;
 internal static class MergedBarTests {
     const BindingFlags Members=BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.Instance;
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string name,string title);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr window,string property);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out System.Drawing.Point point);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
@@ -72,9 +74,51 @@ internal static class MergedBarTests {
         var wifi=(TextBlock)Field(status,"bottomWifi");
         Check(wifi.IsVisible&&wifi.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any(i=>i.Child is System.Windows.Shapes.Path),
             "The dedicated bottom Wi-Fi wave icon is missing");
+        var clock=(TextBlock)Field(status,"time");
+        Check(clock.FontSize>=16&&((TextBlock)Field(status,"audio")).FontSize>=20,"Merged status glyphs or clock rendered at the old small sizes");
+        var pack=(FrameworkElement)Field(status,"bottomTools");
+        var packBounds=Bounds(pack);
+        Check(packBounds.Height>=43.5*scale,"Full-width status row shrank inside its viewbox");
+        double separatorGap=(packBounds.Left-appTiles.Max(t=>Bounds(t).Right))/scale;
+        Check(separatorGap>=0&&separatorGap<=24,"Unexpected app-to-status gap: "+separatorGap+" DIP");
+        Check((region.Right-packBounds.Right)/scale<=20,"Excess empty glass beyond the status controls");
+        double budget=(double)Field(status,"dockStatusBudget");
+        var measure=status.GetType().GetMethod("MeasureDockStatus",Members);
+        try{
+            foreach(double width in new[]{160d,200d,280d,365d,450d,560d}){
+                double used=(double)measure.Invoke(status,new object[]{width});
+                Check(used<=width&&pack.DesiredSize.Width<=width+.01,"Status row needs shrinking at "+width+" DIP (desired "+pack.DesiredSize.Width+")");
+                foreach(string id in Devices)Named(dock,id);
+            }
+        }finally{measure.Invoke(status,new object[]{budget});dock.UpdateLayout();}
+        Console.WriteLine("PASS full-size clock and device controls, "+separatorGap+" DIP app/status gap, six compact widths");
         Console.WriteLine("PASS single visible glass and host HWND, "+appTiles.Count+" app icons, all status controls within 2.1 DIP of icon center");
     }
     static bool HasArea(this Rect rect){return !rect.IsEmpty&&rect.Width>.5&&rect.Height>.5;}
+    static void Coexistence(Window dock,Window settings){
+        var native=(CheckBox)Named(settings,"保留 Windows 原生任务栏");
+        var status=(CheckBox)Named(settings,"状态栏");
+        var shell=FindWindow("Shell_TrayWnd",null);
+        var mask=GetProp(shell,"LumaDock.ShellRegion");
+        Action<CheckBox,bool> toggle=(check,on)=>{
+            check.IsChecked=on;check.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,check));Wait();
+        };
+        toggle(native,true);toggle(status,false);
+        Check(dock.IsVisible&&Field(dock,"status")==null&&!(bool)Field(dock,"replacesTaskbar"),
+            "Native taskbar setting should allow a Dock with no custom status bar");
+        var shelf=Bounds((FrameworkElement)Field(dock,"shelf"));
+        int bottom=(int)Field(dock,"dockBottomPixels");
+        double scale=PresentationSource.FromVisual(dock).CompositionTarget.TransformToDevice.M22;
+        Check(Math.Abs(bottom-shelf.Bottom-6*scale)<=2,"Shelf did not sit just above its bottom boundary");
+        var trigger=dock.GetType().GetMethod("AtDockEdge",Members);
+        var screen=new System.Drawing.Rectangle(0,0,(int)Math.Round(SystemParameters.PrimaryScreenWidth*scale),
+            (int)Math.Round(SystemParameters.PrimaryScreenHeight*scale));
+        Check((bool)trigger.Invoke(dock,new object[]{new System.Drawing.Point(screen.Width/2,bottom-1),screen}),
+            "Taskbar top no longer reveals the Dock");
+        Check(GetProp(shell,"LumaDock.ShellRegion")==mask,"Preview changed the live Explorer taskbar mask");
+        toggle(status,true);toggle(native,false);
+        Console.WriteLine("PASS independent Dock, status, and native taskbar settings; live shelf positioned at the taskbar boundary");
+    }
     static void AssertDeviceHitTargets(Window w){
         var bounds=new List<Rect>();
         foreach(string label in Devices){
@@ -199,6 +243,7 @@ internal static class MergedBarTests {
             dock.Show();Wait();
             dock.GetType().GetMethod("ShowSettings",Members).Invoke(dock,null);Wait();
             var settings=(Window)Field(dock,"settingsWindow");
+            Coexistence(dock,settings);
             var edge=(ComboBox)Named(settings,"状态栏位置");
             Check(edge.SelectedIndex==0,"Private registry should begin at top");
             foreach(var index in new[]{1,0,1}){

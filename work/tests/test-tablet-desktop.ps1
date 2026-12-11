@@ -5,7 +5,8 @@ Add-Type -AssemblyName PresentationFramework,WindowsBase,PresentationCore
 $work=Split-Path $PSScriptRoot
 if($Architecture -eq 'x86'){$work=Join-Path $work 'x86'}
 $asm=[Reflection.Assembly]::LoadFrom((Join-Path $work 'Chino Docker design.exe'))
-$type=$asm.GetType('TabletDesktop',$true)
+$tabletAssembly=$asm.GetType('TabletComponent').GetMethod('LoadPayload',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@())
+$type=$tabletAssembly.GetType('TabletDesktop',$true)
 $flags=[Reflection.BindingFlags]'Public,NonPublic,Instance'
 function Field($obj,$name){$obj.GetType().GetField($name,$flags).GetValue($obj)}
 function Pump([int]$ms){
@@ -21,7 +22,7 @@ $hostWindow=$type.GetProperty('Host',[Reflection.BindingFlags]'Static,NonPublic'
 if($hostWindow -eq [IntPtr]::Zero){throw 'Explorer desktop view missing'}
 $script:selected=$null
 function New-Surface {
- return $type.GetConstructors($flags)[0].Invoke(@($hostWindow,[Action[string]]{param($path)$script:selected=$path},[Action[bool]]{}))
+ return ($type.GetConstructors($flags) | Where-Object {$_.GetParameters().Count -eq 3}).Invoke(@($hostWindow,[Action[string]]{param($path)$script:selected=$path},[Action[bool]]{}))
 }
 if($CheckCornerTransition){
  $env:PATH=$work+';'+$env:PATH
@@ -171,11 +172,11 @@ try{
   $static=[Reflection.BindingFlags]'Static,NonPublic'
   $level=$asm.GetType('QuickControls').GetMethod('LevelSlider',$static).Invoke($null,@('测试'))
   $action=[Windows.Controls.Button]::new()
-  $card=$asm.GetType('TabletCenter').GetMethod('Level',$static).Invoke($null,@('测试',$level,$action))
+  $card=$tabletAssembly.GetType('TabletCenter').GetMethod('Level',$static).Invoke($null,@('测试',$level,$action))
   $column=[Windows.Controls.StackPanel]::new();$column.Children.Add($card) | Out-Null
   $hold=[Windows.Controls.Button]::new();$hold.Content='测试';$hold.Height=45
   $script:short=0;$script:long=0;$hold.Add_Click({$script:short++})
-  $asm.GetType('TabletHold').GetMethod('Attach',$static).Invoke($null,@($hold,[Action]{$script:long++}))
+  $tabletAssembly.GetType('TabletHold').GetMethod('Attach',$static).Invoke($null,@($hold,[Action]{$script:long++}))
   $column.Children.Add($hold) | Out-Null
   $column.Children.Add([Windows.Controls.Border]@{Height=400}) | Out-Null
   $fixture.Content=[Windows.Controls.ScrollViewer]@{Content=$column;PanningMode='VerticalOnly'}
@@ -196,7 +197,7 @@ try{
    if($script:short -ne 1 -or $script:long -ne 1){throw "Tap and hold failed $script:short / $script:long"}
   }finally{$fixture.Close()}
   $script:revealed=0;$script:returned=0
-  $nav=$asm.GetType('TabletHomeEdge').GetConstructors($flags)[0].Invoke(@([Action]{$script:revealed++},[Action]{$script:returned++}))
+  $nav=$tabletAssembly.GetType('TabletHomeEdge').GetConstructors($flags)[0].Invoke(@([Action]{$script:revealed++},[Action]{$script:returned++}))
   try{
    # Inject at the physical edge outside the central indicator.
    $nav.Show();Pump 200
@@ -322,7 +323,7 @@ try{
   $position=$bannerType.GetMethod('PositionBanner',$flags)
   $position.Invoke($banners,@())
   if([Math]::Abs($banner.Left+$banner.Width/2-$bar.Left-$bar.Width/2) -gt 1 -or $banner.Top -lt $bar.Height){throw 'Banner is not centered below the tablet bar'}
-  $centerType=$asm.GetType('TabletCenter',$true)
+  $centerType=$tabletAssembly.GetType('TabletCenter',$true)
   function Pixel($point){
    $bitmap=[Drawing.Bitmap]::new(1,1);$graphics=[Drawing.Graphics]::FromImage($bitmap)
    try{$graphics.CopyFromScreen([int]$point.X,[int]$point.Y,0,0,$bitmap.Size);return $bitmap.GetPixel(0,0)}

@@ -1,6 +1,7 @@
 param(
     [ValidateSet('x64','x86')][string]$Architecture = 'x64',
     [string]$AppPath,
+    [switch]$TabletComponent,
     [switch]$LogonTask,
     [switch]$Notifications
 )
@@ -20,6 +21,11 @@ try {
     $refs = @('System.Drawing','System.Xaml','WPF\PresentationFramework','WPF\WindowsBase','WPF\PresentationCore','WPF\UIAutomationTypes') | ForEach-Object { "/r:$fx\$_.dll" }
     & "$fx\csc.exe" /nologo /utf8output /codepage:65001 "/platform:$Architecture" "/out:$probe" @refs (Join-Path $PSScriptRoot 'PanelSettingsTests.cs')
     if ($LASTEXITCODE) { throw 'Panel test compilation failed' }
+    if ($TabletComponent) {
+        & $probe $app $hive tablet-component
+        if ($LASTEXITCODE) { throw 'Optional tablet component regression' }
+        return
+    }
     & $probe $app $hive
     if ($LASTEXITCODE) { throw 'Panel settings regression' }
     foreach ($mode in @('ready','late','stop','navigation')) {

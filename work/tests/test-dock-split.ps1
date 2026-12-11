@@ -14,6 +14,8 @@ public static class SplitShelfTest {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowEx(uint ex,string cls,string title,
         uint style,int x,int y,int width,int height,IntPtr parent,IntPtr menu,IntPtr module,IntPtr create);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window,int command);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr window,string property);
     [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
 
@@ -22,7 +24,30 @@ public static class SplitShelfTest {
         if(actual!=expected)throw new Exception(label+" expected "+expected+" got "+actual);
     }
     public static void Run(string assembly) {
-        var type=Assembly.LoadFrom(assembly).GetType("DockShelfOverlap",true);
+        var app=Assembly.LoadFrom(assembly);
+        var native=app.GetType("ScreenEdge",true);
+        var feature=app.GetType("DockFeature",true);
+        var shouldReplace=native.GetMethod("ShouldReplaceTaskbar",BindingFlags.Static|BindingFlags.NonPublic);
+        foreach(bool dock in new[]{false,true})foreach(bool custom in new[]{false,true})foreach(bool keep in new[]{false,true}){
+            int flags=(dock?(int)Enum.Parse(feature,"Dock"):0)|(custom?(int)Enum.Parse(feature,"Bar"):0)|
+                (keep?(int)Enum.Parse(feature,"ShowNativeTaskbar"):0);
+            bool replacing=(bool)shouldReplace.Invoke(null,new[]{Enum.ToObject(feature,flags)});
+            Expect("Taskbar policy for flags "+flags,replacing,dock&&!keep);
+        }
+        var boundary=native.GetMethod("BottomWithTaskbar",BindingFlags.Static|BindingFlags.NonPublic);
+        var monitorBounds=new Rectangle(0,0,2560,1600);
+        Action<int,Rectangle,int> bounds=(workBottom,taskbar,expected)=>{
+            int bottom=(int)boundary.Invoke(null,new object[]{monitorBounds,workBottom,taskbar});
+            if(bottom!=expected)throw new Exception("Dock boundary "+bottom+" expected "+expected+" for "+taskbar);
+        };
+        bounds(1528,new Rectangle(0,1528,2560,72),1528);
+        bounds(1600,new Rectangle(0,1528,2560,72),1528);
+        bounds(1600,new Rectangle(0,1570,2560,72),1570);
+        bounds(1600,new Rectangle(0,1598,2560,72),1598);
+        bounds(1600,new Rectangle(0,0,72,1600),1600);
+        bounds(1600,new Rectangle(0,0,2560,72),1600);
+        bounds(1600,new Rectangle(-2560,1528,2560,72),1600);
+        var type=app.GetType("DockShelfOverlap",true);
         var overlap=type.GetMethod("OverlapsShelf",BindingFlags.Static|BindingFlags.NonPublic);
         var work=new Rectangle(0,40,1920,1040);
         var shelf=new Rectangle(430,1008,1060,64);
@@ -90,6 +115,13 @@ public static class SplitShelfTest {
             Expect("Fixed-size captioned dialog",matches(fixture(0,0x80C80000,owner),-1),true);
             var flat=fixture(0,0x80000000,IntPtr.Zero);
             Expect("Frameless floating application",matches(flat,-1),true);
+            var mask=app.GetType("ShellBars",true).GetMethod("MaskBar",BindingFlags.Static|BindingFlags.NonPublic);
+            mask.Invoke(null,new object[]{flat,false});
+            Expect("Replacement masks only the fixture",GetProp(flat,"LumaDock.ShellRegion")!=IntPtr.Zero,true);
+            mask.Invoke(null,new object[]{flat,true});
+            Expect("Re-enabling the native taskbar releases its region",GetProp(flat,"LumaDock.ShellRegion")!=IntPtr.Zero,false);
+            mask.Invoke(null,new object[]{lower,true});
+            Expect("Restoring a previously untouched window preserves hidden state",IsWindowVisible(lower),false);
             Expect("Shell taskbar class", (bool)candidate.Invoke(null,new object[]{flat,-1,strip,area,"Shell_TrayWnd"}),false);
             if(!SetWindowPos(flat,IntPtr.Zero,strip.Left+12,strip.Top-100,0,0,0x15))
                 throw new Exception("Cannot move fixture");
@@ -109,4 +141,4 @@ public static class SplitShelfTest {
 }
 '@
 [SplitShelfTest]::Run($appPath)
-'Passed 15 overlap geometries, 5 edge positions and 14 native window checks.'
+'Passed 8 taskbar preferences, 7 placements, 15 overlap geometries, 5 edge positions and 17 native window checks.'

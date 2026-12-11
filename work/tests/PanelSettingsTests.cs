@@ -20,6 +20,11 @@ using Bitmap=System.Drawing.Bitmap;
 internal static class PanelSettingsTests {
     const BindingFlags Members=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static;
     const string PanelKey=@"Software\LumaDock\PanelGlass";
+    delegate bool WindowVisitor(IntPtr h,IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread,WindowVisitor visit,IntPtr unused);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window,System.Text.StringBuilder title,int count);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
     [DllImport("offreg.dll")] static extern int ORCreateHive(out IntPtr hive);
     [DllImport("offreg.dll")] static extern int ORCloseHive(IntPtr hive);
     [DllImport("offreg.dll")] static extern int ORSetKeySecurity(IntPtr hive,uint info,byte[] descriptor);
@@ -59,8 +64,76 @@ internal static class PanelSettingsTests {
         return (Window)Activator.CreateInstance(a.GetType("DockSettings"),Members,null,
             new object[]{settings.GetMethod("Read",Members).Invoke(null,null),save,startup,null},null);
     }
+    static void TabletPreferences(Assembly app){
+        var ui=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(ui.Dispatcher));
+        var component=app.GetType("TabletComponent",true);
+        Func<int> assemblies=()=>AppDomain.CurrentDomain.GetAssemblies().Count(a=>a.GetName().Name=="Chino.Tablet");
+        Func<bool?> choice=()=>(bool?)component.GetProperty("Choice",Members).GetValue(null,null);
+        Check(!choice().HasValue&&assemblies()==0&&app.GetType("TabletDesktop")==null,"new profile must not load the optional assembly");
+        Action noop=()=>{};
+        var barType=app.GetType("ShellBars",true);
+        var bar=(Window)Activator.CreateInstance(barType,Members,null,new object[]{noop,noop,noop,noop},null);
+        var settings=Settings(app);
+        try{
+            var toggle=Named<CheckBox>(settings,"启用平板模式组件");
+            Check(toggle.IsChecked==false&&assemblies()==0,"opening the desktop bar and settings loaded tablet code");
+            var owner=new Window{Width=64,Height=64,ShowActivated=false,ShowInTaskbar=false};
+            try{
+                owner.Show();
+                uint thread=GetCurrentThreadId();
+                var dismiss=System.Threading.Tasks.Task.Run(()=>{
+                    var timeout=System.Diagnostics.Stopwatch.StartNew();
+                    while(timeout.ElapsedMilliseconds<6000){
+                        bool found=false;
+                        EnumThreadWindows(thread,(popup,unused)=>{
+                            var title=new System.Text.StringBuilder(96);
+                            if(GetWindowText(popup,title,title.Capacity)>0&&title.ToString()=="平板模式组件")
+                                found=PostMessage(popup,0x111,new IntPtr(7),IntPtr.Zero); // IDNO
+                            return !found;
+                        },IntPtr.Zero);
+                        if(found)return true;
+                        System.Threading.Thread.Sleep(20);
+                    }
+                    Environment.Exit(3);return false;
+                });
+                component.GetMethod("FirstRun",Members).Invoke(null,new object[]{owner});
+                Check(dismiss.Result,"first launch did not ask whether to load the tablet component");
+            }finally{owner.Close();}
+            Check(choice()==false&&assemblies()==0,"opting out loaded the assembly or lost preference");
+            toggle.IsChecked=true;toggle.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,toggle));
+            Check(choice()==true&&assemblies()==1,"explicit enable did not load one offline component");
+            var plugin=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetName().Name=="Chino.Tablet");
+            try{Check(plugin.GetTypes().Any(t=>t.Name=="TabletKeyboard"),"missing keyboard");}
+            catch(ReflectionTypeLoadException e){throw new Exception(String.Join("\n",e.LoaderExceptions.Select(error=>error.Message).Distinct()));}
+            Console.WriteLine("PASS optional assembly and settings state");
+            var host=new System.Windows.Interop.WindowInteropHelper(settings).EnsureHandle();
+            var surface=Activator.CreateInstance(plugin.GetType("TabletDesktop",true),Members,null,
+                new object[]{host,(Action<string>)(path=>{}),(Action<bool>)(controls=>{})},null);
+            barType.GetField("tablet",Members).SetValue(bar,surface);
+            barType.GetMethod("RequestTablet",Members).Invoke(bar,new object[]{true});
+            toggle.IsChecked=false;toggle.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,toggle));
+            Check(choice()==false&&!(bool)barType.GetProperty("TabletActive",Members).GetValue(bar,null),"disable did not exit the active tablet session");
+            Check(barType.GetField("homeBrand",Members).GetValue(bar)==null,"disable retained the tablet header");
+            Check(!(bool)surface.GetType().GetProperty("Alive",Members).GetValue(surface,null),"disable retained the native tablet surface");
+            settings.Close();settings=Settings(app);
+            toggle=Named<CheckBox>(settings,"启用平板模式组件");Check(toggle.IsChecked==false,"disabled preference did not persist");
+            toggle.IsChecked=true;toggle.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,toggle));
+            Check(choice()==true&&assemblies()==1,"reenabling mapped a second copy of the component");
+        }finally{settings.Close();bar.Close();ui.Shutdown();}
+    }
     static void Preferences(Assembly a){
         var win=Settings(a);
+        var native=Named<CheckBox>(win,"保留 Windows 原生任务栏");
+        Check(native.IsChecked==false,"legacy default should replace the native taskbar");
+        native.IsChecked=true;native.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,native));
+        var custom=Named<CheckBox>(win,"状态栏");
+        custom.IsChecked=false;custom.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,custom));
+        win.Close();win=Settings(a);
+        Check(Named<CheckBox>(win,"Dock 栏").IsChecked==true&&Named<CheckBox>(win,"状态栏").IsChecked==false&&
+              Named<CheckBox>(win,"保留 Windows 原生任务栏").IsChecked==true,"Dock and native taskbar coexist without custom bar after reopening");
+        custom=Named<CheckBox>(win,"状态栏");
+        custom.IsChecked=true;custom.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,custom));
         var edge=Named<ComboBox>(win,"状态栏位置");
         Check(edge.SelectedIndex==0,"legacy status bar stays at top");
         edge.SelectedIndex=1;
@@ -411,7 +484,8 @@ internal static class PanelSettingsTests {
     [STAThread] static int Main(string[] args){
         try{
             var app=Assembly.LoadFrom(Path.GetFullPath(args[0]));
-            if(args.Length==3&&args[2]=="navigation")Navigation(app);
+            if(args.Length==3&&args[2]=="tablet-component")PrivateRegistry(args[1],()=>TabletPreferences(app));
+            else if(args.Length==3&&args[2]=="navigation")Navigation(app);
             else if(args.Length==3&&args[2]=="notifications")Notifications(app);
             else if(args.Length==3)LogonWait(app,args[2]);
             else PrivateRegistry(args[1],()=>{Preferences(app);Material(app);});

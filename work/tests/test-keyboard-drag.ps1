@@ -4,7 +4,8 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework
 Add-Type -Path (Join-Path $PSScriptRoot TabletInputProbe.cs)
 $assembly=[Reflection.Assembly]::LoadFrom((Join-Path (Split-Path $PSScriptRoot) 'Chino Docker design.exe'))
-$type=$assembly.GetType('TabletKeyboardButton')
+$tabletAssembly=$assembly.GetType('TabletComponent').GetMethod('LoadPayload',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@())
+$type=$tabletAssembly.GetType('TabletKeyboardButton')
 $flags=[Reflection.BindingFlags]'NonPublic,Instance'
 $anchorPath='HKCU:\Software\LumaDock\Tablet'
 $saved=(Get-ItemProperty -LiteralPath $anchorPath -ErrorAction SilentlyContinue).KeyboardAnchor

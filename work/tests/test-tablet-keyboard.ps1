@@ -8,7 +8,8 @@ Add-Type -Name KeyboardDpi -Namespace DockTest -MemberDefinition @'
 Add-Type -AssemblyName PresentationFramework,System.Windows.Forms
 [Threading.SynchronizationContext]::SetSynchronizationContext([Windows.Threading.DispatcherSynchronizationContext]::new())
 $asm=[Reflection.Assembly]::LoadFrom((Resolve-Path 'work/Chino Docker design.exe'))
-$type=$asm.GetType('TabletKeyboard',$true)
+$tabletAssembly=$asm.GetType('TabletComponent').GetMethod('LoadPayload',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@())
+$type=$tabletAssembly.GetType('TabletKeyboard',$true)
 $flags=[Reflection.BindingFlags]'Instance,NonPublic,Public'
 function Pump([int]$ms){
  $frame=[Windows.Threading.DispatcherFrame]::new()

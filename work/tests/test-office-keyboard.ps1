@@ -10,7 +10,8 @@ Add-Type -Name OfficeProbe -Namespace DockTest -MemberDefinition @'
 '@
 [DockTest.OfficeProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))|Out-Null
 $a=[Reflection.Assembly]::LoadFrom((Resolve-Path 'work/Chino Docker design.exe'))
-$k=$a.GetType('TabletKeyboard');$static=[Reflection.BindingFlags]'Static,NonPublic'
+$tabletAssembly=$a.GetType('TabletComponent').GetMethod('LoadPayload',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@())
+$k=$tabletAssembly.GetType('TabletKeyboard');$static=[Reflection.BindingFlags]'Static,NonPublic'
 $obj=[Runtime.Serialization.FormatterServices]::GetUninitializedObject($k)
 $location=$k.GetMethod('Location',[Reflection.BindingFlags]'Instance,NonPublic')
 Add-Type -Path (Resolve-Path work/tests/TabletInputProbe.cs)
