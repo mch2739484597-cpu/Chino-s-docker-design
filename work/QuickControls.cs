@@ -98,7 +98,7 @@ internal sealed class QuickControls : DockPanel {
         }else{
             while(Luminance(fill)>.14)fill=WallpaperTint.Mix(fill,Colors.Black,.13,255);
         }
-        bool tablet=window is TabletCenter;
+        bool tablet=window is ITabletQuickControls;
         if(tablet)fill=Color.FromRgb(39,108,207);
         window.Resources["QuickActiveFill"]=new SolidColorBrush(fill);
         window.Resources["QuickActiveInk"]=darkPanel&&!tablet?new SolidColorBrush(Color.FromRgb(16,20,27)):Brushes.White;
@@ -118,7 +118,7 @@ internal sealed class QuickControls : DockPanel {
         head.Children.Add(new TextBlock{Text=name,FontSize=21,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
         SetDock(head,System.Windows.Controls.Dock.Top);view.Children.Add(head);
         var scroller=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
-        if(window is TabletCenter){scroller.VerticalScrollBarVisibility=ScrollBarVisibility.Disabled;}
+        if(window is ITabletQuickControls){scroller.VerticalScrollBarVisibility=ScrollBarVisibility.Disabled;}
         if(name=="Wi-Fi"||name=="蓝牙"){scroller.Resources["DeviceListScrollBar"]=ScrollStyle();scroller.Template=DetailViewer;}
         list=new StackPanel();scroller.Content=list;view.Children.Add(scroller);
         double from=(double)GetValue(SlideFractionProperty);
@@ -292,16 +292,16 @@ internal sealed class QuickControls : DockPanel {
     }
     void Home(){
         int ticket=Begin("控制中心");
-        var tablet=window as TabletCenter;
+        var tablet=window as ITabletQuickControls;
         ConnectionTile wifi=null,bluetooth=null;
         wifi=new ConnectionTile("\uE701","Wi-Fi",()=>{if(tablet==null)Wifi();else ToggleRadio(wifi.Button,RadioKind.WiFi);});
         bluetooth=new ConnectionTile("\uE702","蓝牙",()=>{if(tablet==null)Bluetooth();else ToggleRadio(bluetooth.Button,RadioKind.Bluetooth);});
-        if(tablet!=null){TabletHold.Attach(wifi.Button,Wifi);TabletHold.Attach(bluetooth.Button,Bluetooth);}
+        if(tablet!=null){tablet.Hold(wifi.Button,Wifi);tablet.Hold(bluetooth.Button,Bluetooth);}
         var connections=new UniformGrid{Rows=1,Columns=2,Children={wifi.Button,bluetooth.Button}};
         var tools=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
         if(tablet!=null){
             connections.Rows=2;connections.Columns=1;
-            list.Children.Add(new UniformGrid{Rows=1,Columns=2,Children={TabletCenter.Glass(connections,20),tablet.MediaTile()}});
+            list.Children.Add(new UniformGrid{Rows=1,Columns=2,Children={tablet.GlassPanel(connections,20),tablet.MediaTile()}});
         }else list.Children.Add(connections);
         var output=ActionButton("声音输出    ›",Sound);
         if(tablet==null)list.Children.Add(output);else tools.Children.Add(output);
@@ -317,8 +317,8 @@ internal sealed class QuickControls : DockPanel {
             var levels=new Grid();
             levels.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
             levels.ColumnDefinitions.Add(new ColumnDefinition());levels.ColumnDefinitions.Add(new ColumnDefinition());
-            levels.Children.Add(TabletCenter.Glass(tools,22));
-            levels.Children.Add(TabletCenter.Level("亮度",slider,display));levels.Children.Add(TabletCenter.Level("音量",volume,mute));
+            levels.Children.Add(tablet.GlassPanel(tools,22));
+            levels.Children.Add(tablet.LevelPanel("亮度",slider,display));levels.Children.Add(tablet.LevelPanel("音量",volume,mute));
             Grid.SetColumn(levels.Children[1],1);Grid.SetColumn(levels.Children[2],2);
             list.Children.Add(levels);
         }
@@ -328,7 +328,7 @@ internal sealed class QuickControls : DockPanel {
         airplane=ActionButton("飞行模式",async ()=>{
             if(tablet==null){Settings("ms-settings:network-airplanemode");return;}
             airplane.IsEnabled=false;
-            try{bool active=await Task.Run(()=>TabletRadio.ToggleFlight());SetActive(airplane,active);}
+            try{bool active=await Task.Run(()=>tablet.ToggleFlight());SetActive(airplane,active);}
             catch(Exception){if(ticket==page)Note("Windows 未能切换飞行模式");}
             finally{airplane.IsEnabled=true;}
         });

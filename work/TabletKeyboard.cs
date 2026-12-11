@@ -9,7 +9,7 @@ using System.Windows.Threading;
 using Forms=System.Windows.Forms;
 
 // Let the Windows input service keep the real editor, IME and selection together.
-internal sealed class TabletKeyboard : IDisposable {
+internal sealed class TabletKeyboard : TabletInputKeyboard {
     [ComImport,Guid("D5120AA3-46BA-44C5-822D-CA8092C1FC72")] class FrameworkInputPane {}
     [ComImport,Guid("5752238B-24F0-495A-82F1-2FD593056796"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IInputPane {
@@ -45,7 +45,7 @@ internal sealed class TabletKeyboard : IDisposable {
     int ticket,showRequest;
     bool disposed,dismissing;
     DateTime pendingUntil,lastShowToggle;
-    internal bool Visible {get{return !keyboardBounds.IsEmpty;}}
+    internal override bool Visible {get{return !keyboardBounds.IsEmpty;}}
     internal TabletKeyboard(){
         button=new TabletKeyboardButton(ToggleFromButton);button.Show();
         timer.Tick+=(s,e)=>Update();timer.Start();
@@ -187,7 +187,7 @@ internal sealed class TabletKeyboard : IDisposable {
             if(shrink)field.Offset(0,applied.Height-r.Height);
         }
     }
-    public void Dispose(){
+    public override void Dispose(){
         disposed=true;timer.Stop();button.Close();
         if(target!=IntPtr.Zero)Dismiss();
         Restore();

@@ -60,7 +60,8 @@ internal static class WeChatVisualPreview {
                 if(different>total*.88){edge=x;break;}
             }
             if(edge==0)return result;
-            var engine=OcrEngine.TryCreateFromLanguage(new Language("zh-Hans"))??OcrEngine.TryCreateFromUserProfileLanguages();
+            // The language model is only needed if a complete unread row was found.
+            var engine=new Lazy<OcrEngine>(()=>OcrEngine.TryCreateFromLanguage(new Language("zh-Hans"))??OcrEngine.TryCreateFromUserProfileLanguages());
             available=true;
             int left=(int)(110*scale),right=edge-(int)(6*scale);
             for(int y=top;y<height&&result.Count<12;y++){
@@ -88,7 +89,7 @@ internal static class WeChatVisualPreview {
                     writer.WriteBytes(bytes);
                     using(var sw=SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat.Bgra8,ow,oh,BitmapAlphaMode.Ignore)){
                         OcrResult ocr=null;
-                        if(engine!=null)try{ocr=Desktop.Result<OcrResult>(engine.RecognizeAsync(sw)).GetAwaiter().GetResult();}catch(Exception){}
+                        try{if(engine.Value!=null)ocr=Desktop.Result<OcrResult>(engine.Value.RecognizeAsync(sw)).GetAwaiter().GetResult();}catch(Exception){}
                         var title=new List<string>();var body=new List<string>();bool current=false;
                         int split=RowSplit(pixels,stride,left,cutTop,right-(int)(48*scale),cutBottom,scale);
                         if(ocr!=null)foreach(var line in ocr.Lines){

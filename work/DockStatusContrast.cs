@@ -18,7 +18,7 @@ internal sealed partial class Dock {
         if(foreground==contrastForeground&&now<nextContrastCheck)return;
         var monitor=Forms.Screen.PrimaryScreen;
         bool concealed=bar.IsEmbedded?dockHidden:barHidden;
-        var area=RestingStatusArea(bar,monitor);
+        var area=RestingStatusArea(bar);
         if(area.IsEmpty)return;
         var buttons=bar.BottomInkButtons().Where(b=>b.ActualWidth>0&&PresentationSource.FromVisual(b)!=null).ToArray();
         if(buttons.Length==0)return;
@@ -41,14 +41,14 @@ internal sealed partial class Dock {
         }finally{checkingContrast=false;}
     }
 
-    Drawing.Rectangle RestingStatusArea(ShellBars bar,Forms.Screen monitor){
+    Drawing.Rectangle RestingStatusArea(ShellBars bar){
         if(bar.IsEmbedded)return RestingShelfBounds();
         if(!bar.IsVisible||PresentationSource.FromVisual(bar)==null||bar.ActualHeight<=0)return Drawing.Rectangle.Empty;
         var topLeft=bar.PointToScreen(new Point());
         var bottomRight=bar.PointToScreen(new Point(bar.ActualWidth,bar.ActualHeight));
         int height=(int)Math.Round(bottomRight.Y-topLeft.Y);
         int bottom=(int)Math.Round(bottomRight.Y);
-        if(barHidden)bottom=replacesTaskbar?monitor.Bounds.Bottom:monitor.WorkingArea.Bottom;
+        if(barHidden)bottom=dockBottomPixels;
         return Drawing.Rectangle.FromLTRB((int)topLeft.X,bottom-height,(int)Math.Ceiling(bottomRight.X),bottom);
     }
 }

@@ -27,17 +27,25 @@ internal static class LiquidGlass {
     internal static LinearGradientBrush RimBrush(){
         return new LinearGradientBrush(System.Windows.Media.Color.FromArgb(233,255,255,255),System.Windows.Media.Color.FromArgb(157,173,181,200),75);
     }
-    internal static BitmapSource Sample(int left,int windowTop,int width,int height){
+    internal sealed class RimBuffer {
+        internal byte[] Strip=new byte[0],Pixels=new byte[0];
+        internal int Width,Height;
+    }
+    internal static byte[] Sample(int left,int windowTop,int width,int height,RimBuffer buffer){
         int band=Math.Max(12,height/3);
         if(width<4||height<4||windowTop<band)return null;
-        byte[] source=new byte[width*band*4];
+        if(buffer.Strip.Length!=width*band*4)buffer.Strip=new byte[width*band*4];
+        var source=buffer.Strip;
         using(var bitmap=new Bitmap(width,band,System.Drawing.Imaging.PixelFormat.Format32bppRgb)){
             using(var g=Graphics.FromImage(bitmap))
                 g.CopyFromScreen(left,windowTop-band,0,0,bitmap.Size);
             var data=bitmap.LockBits(new Rectangle(0,0,width,band),ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
             try{Marshal.Copy(data.Scan0,source,0,source.Length);}finally{bitmap.UnlockBits(data);}
         }
-        var pixels=new byte[width*height*4];
+        if(buffer.Width!=width||buffer.Height!=height){
+            buffer.Pixels=new byte[width*height*4];buffer.Width=width;buffer.Height=height;
+        }
+        var pixels=buffer.Pixels;
         double radius=height*.46,bevel=Math.Max(3,height*.12);
         for(int y=0;y<height;y++){
             // Along each straight section the entire row has the same normal and lighting.
@@ -51,8 +59,7 @@ internal static class LiquidGlass {
                 pixels[dst+3]=(byte)(255*surface.Alpha);
             }
         }
-        var result=BitmapSource.Create(width,height,96,96,PixelFormats.Pbgra32,null,pixels,width*4);
-        result.Freeze();return result;
+        return pixels;
     }
     struct Refraction{internal double Alpha,Offset,Transmit,Highlight;internal int Row;}
     static Refraction Surface(int x,int y,int width,int height,int band,double radius,double bevel){

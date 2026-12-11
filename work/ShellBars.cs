@@ -35,7 +35,7 @@ internal sealed partial class ShellBars : Window {
             IntPtr original=GetProp(w,Mask).ToInt32()==2?CreateRectRgn(GetProp(w,Mask+"L").ToInt32(),GetProp(w,Mask+"T").ToInt32(),GetProp(w,Mask+"R").ToInt32(),GetProp(w,Mask+"B").ToInt32()):IntPtr.Zero;
             if(SetWindowRgn(w,original,true)==0&&original!=IntPtr.Zero)DeleteObject(original);
             foreach(string suffix in new[]{"","L","T","R","B"})RemoveProp(w,Mask+suffix);
-        }if(!Desktop.IsWindowVisible(w))ShowWindowAsync(w,8);return;}
+        }if(RemoveProp(w,Mask+"Hidden")!=IntPtr.Zero)ShowWindowAsync(w,8);return;}
         IntPtr empty=CreateRectRgn(0,0,0,0);if(empty==IntPtr.Zero)return;
         int kind=GetWindowRgn(w,empty);
         if(!owned&&kind==2){
@@ -50,7 +50,7 @@ internal sealed partial class ShellBars : Window {
             if(SetWindowRgn(w,empty,true)!=0)return;
             DeleteObject(empty);RemoveProp(w,Mask);
         }
-        if(Desktop.IsWindowVisible(w))ShowWindowAsync(w,0);
+        if(Desktop.IsWindowVisible(w)&&SetProp(w,Mask+"Hidden",new IntPtr(1)))ShowWindowAsync(w,0);
     }
     [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
     internal static void Shortcut(byte modifier,byte key){
@@ -129,6 +129,8 @@ internal sealed partial class ShellBars : Window {
     internal static IntPtr NoActivateOnClick(IntPtr window,int message,IntPtr wp,IntPtr lp,ref bool handled){
         if(message==0x21){handled=true;return new IntPtr(3);}return IntPtr.Zero;
     }
+    const double BottomCell=34,BottomClockWidth=86,BottomPowerWidth=66,BottomBrandLimit=84;
+    double dockStatusBudget=Double.PositiveInfinity;
     readonly Grid tabletBar=new Grid();
     readonly Grid barLayout=new Grid();
     readonly StackPanel bottomTools=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
@@ -172,7 +174,7 @@ internal sealed partial class ShellBars : Window {
             dockHost.SizeChanged-=DockHostResized;
             dockHost.Children.Remove(barLayout);
         }
-        dockHost=host;dockWindow=dock;
+        dockHost=host;dockWindow=dock;dockStatusBudget=Double.PositiveInfinity;
         if(host==null){
             dockHandle=IntPtr.Zero;
             barLayout.ContextMenu=null;barLayout.Background=null;
@@ -188,17 +190,30 @@ internal sealed partial class ShellBars : Window {
         ConfigureStatusMenu();
         UpdateBottomWidth();
     }
-    void DockHostResized(object sender,SizeChangedEventArgs e){if(e.WidthChanged)UpdateBottomWidth();}
+    internal double MeasureDockStatus(double budget){
+        if(dockStatusBudget!=budget){dockStatusBudget=budget;UpdateBottomWidth();}
+        bottomTools.Measure(new Size(Double.PositiveInfinity,Double.PositiveInfinity));
+        return Math.Min(budget,Math.Ceiling(bottomTools.DesiredSize.Width));
+    }
+    void DockHostResized(object sender,SizeChangedEventArgs e){if(e.WidthChanged&&Double.IsInfinity(dockStatusBudget))UpdateBottomWidth();}
     void UpdateBottomWidth(){
-        double width=AtBottom?AnchorSurface.ActualWidth:Double.PositiveInfinity;
-        bool compact=width<310,tight=width<230;
-        desktopLeft.Children[0].Visibility=compact?Visibility.Collapsed:Visibility.Visible;
-        appIcons.Visibility=width<365?Visibility.Collapsed:Visibility.Visible;
-        bottomLabels[power].Visibility=powerMenuButton.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
-        bottomLabels[quickButton].Visibility=bottomDivider.Visibility=tight?Visibility.Collapsed:Visibility.Visible;
-        bottomLabels[time].Visibility=width<188?Visibility.Collapsed:Visibility.Visible;
-        trayButton.Visibility=width<152?Visibility.Collapsed:Visibility.Visible;
-        moreButton.Visibility=compact||(width<365&&appIcons.Children.Count>0)?Visibility.Visible:Visibility.Collapsed;
+        double width=AtBottom?(IsEmbedded?dockStatusBudget:Math.Max(0,ActualWidth-13)):Double.PositiveInfinity;
+        // Preserve device hit areas; move less frequently used actions into More before scaling text.
+        double throughTray=BottomCell*4;
+        double throughClock=throughTray+BottomClockWidth;
+        double throughControls=throughClock+BottomCell+bottomDivider.Width+bottomDivider.Margin.Left+bottomDivider.Margin.Right;
+        double throughPower=throughControls+BottomPowerWidth+BottomCell;
+        double throughBrand=throughPower+BottomBrandLimit+4;
+        bool allFit=width>=throughBrand+appIcons.Children.Count*BottomCell;
+        double available=allFit?width:width-BottomCell;
+        trayButton.Visibility=available>=throughTray?Visibility.Visible:Visibility.Collapsed;
+        bottomLabels[time].Visibility=available>=throughClock?Visibility.Visible:Visibility.Collapsed;
+        bottomLabels[quickButton].Visibility=bottomDivider.Visibility=available>=throughControls?Visibility.Visible:Visibility.Collapsed;
+        bottomLabels[power].Visibility=powerMenuButton.Visibility=available>=throughPower?Visibility.Visible:Visibility.Collapsed;
+        desktopLeft.Children[0].Visibility=available>=throughBrand?Visibility.Visible:Visibility.Collapsed;
+        appIcons.Visibility=allFit?Visibility.Visible:Visibility.Collapsed;
+        moreButton.Visibility=allFit?Visibility.Collapsed:Visibility.Visible;
+        row.InvalidateMeasure();desktopLeft.InvalidateMeasure();bottomTools.InvalidateMeasure();
         UpdateClock();RefreshBottomMotion();
     }
     internal IEnumerable<FrameworkElement> BottomMotionItems(){
@@ -213,8 +228,8 @@ internal sealed partial class ShellBars : Window {
         content.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
         hit.AppendChild(content);return new ControlTemplate(typeof(Button)){VisualTree=hit};
     }
-    Button StatusLabel(TextBlock text,string title,double minWidth){
-        var button=new Button{Height=36,MinWidth=minWidth,VerticalAlignment=VerticalAlignment.Center,
+    Button StatusLabel(TextBlock text,string title,double width){
+        var button=new Button{Height=44,Width=width,VerticalAlignment=VerticalAlignment.Center,
             Cursor=Cursors.Hand,Style=new Style(typeof(Button)),Template=cellTemplate};
         if(text==net)button.SetBinding(ToolTipProperty,new System.Windows.Data.Binding("ToolTip"){Source=bottomWifi});
         else if(text==bluetooth)button.ToolTip="查看蓝牙设备";
@@ -235,13 +250,30 @@ internal sealed partial class ShellBars : Window {
     internal DesktopShortcutArrows TabletCorners;
     bool tabletRequested,tabletLeaving;
     int tabletRevision;
-    readonly TextBlock tabletDate=new TextBlock(),tabletStatus=new TextBlock();
+    Button homeBrand;
+    TextBlock tabletDate,tabletStatus;
+    void SetTabletHeader(bool enabled){
+        tabletBar.Children.Clear();
+        homeBrand=null;tabletDate=null;tabletStatus=null;
+        if(!enabled)return;
+        tabletDate=new TextBlock();tabletStatus=new TextBlock();
+        homeBrand=QuickControls.ActionButton("返回普通桌面",ToggleTablet);homeBrand.Background=Brushes.Transparent;homeBrand.BorderThickness=new Thickness(0);
+        homeBrand.MinWidth=48;homeBrand.Height=32;homeBrand.Padding=new Thickness(2);HardwareBrand.Show(homeBrand);
+        var homeLeft=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Left};
+        homeLeft.Children.Add(homeBrand);homeLeft.Children.Add(tabletDate);tabletBar.Children.Add(homeLeft);
+        tabletDate.Text=DateTime.Now.ToString("HH:mm   M月d日 ddd",System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));tabletStatus.Text="控制中心   ﹀";
+        tabletDate.VerticalAlignment=VerticalAlignment.Center;tabletDate.Margin=new Thickness(8,0,0,0);tabletDate.Foreground=Brushes.White;
+        tabletStatus.HorizontalAlignment=HorizontalAlignment.Right;tabletStatus.VerticalAlignment=VerticalAlignment.Center;
+        tabletStatus.Foreground=Brushes.White;tabletStatus.Margin=new Thickness(8,0,12,0);tabletBar.Children.Add(tabletStatus);
+        if(AtBottom){tabletDate.FontSize=11;tabletDate.TextAlignment=TextAlignment.Center;}
+        UpdateClock();
+    }
     internal bool TabletActive {get{return tabletRequested;}}
     internal bool CenterOpen {get{return tabletCenter!=null;}}
     internal event Action TabletModeChanged;
     void RequestTablet(bool enabled){
         if(tabletRequested==enabled)return;
-        tabletRequested=enabled;UpdateTabletBar();
+        tabletRequested=enabled;SetTabletHeader(enabled);UpdateTabletBar();
         if(TabletModeChanged!=null)TabletModeChanged();
     }
     internal void UpdateTabletBar(){
@@ -274,7 +306,7 @@ internal sealed partial class ShellBars : Window {
         }
         foreach(var button in new[]{trayButton,powerMenuButton}){
             button.Template=bottom?cellTemplate:glyphTemplate;
-            button.Height=bottom?36:Double.NaN;button.MinWidth=bottom?30:0;
+            button.Height=bottom?44:Double.NaN;button.Width=bottom?BottomCell:Double.NaN;
             button.VerticalAlignment=bottom?VerticalAlignment.Center:VerticalAlignment.Stretch;
         }
         foreach(var item in bottom?bottomItems:topItems)row.Children.Add(item);
@@ -288,10 +320,20 @@ internal sealed partial class ShellBars : Window {
         tabletBar.Effect=bottom?TextShadow():null;
         SetBottomInkMode(bottom);
         ConfigureStatusMenu();
+        var brand=(Button)desktopLeft.Children[0];
+        brand.MaxWidth=bottom?BottomBrandLimit:Double.PositiveInfinity;
+        brand.Margin=bottom?new Thickness(0,0,4,0):new Thickness(8,0,10,0);
+        foreach(var glyph in new[]{quickButton,bluetooth,audio,(TextBlock)((Border)trayButton.Content).Child,(TextBlock)powerMenuButton.Content})
+            glyph.FontSize=bottom?21:15;
+        foreach(var label in new[]{time,power,quickButton,bluetooth,audio})
+            label.Padding=bottom?new Thickness(2,0,2,0):new Thickness(5,3,5,3);
         time.TextAlignment=bottom?TextAlignment.Center:TextAlignment.Left;
-        time.FontSize=bottom?12:13;
-        tabletDate.TextAlignment=bottom?TextAlignment.Center:TextAlignment.Left;
-        if(bottom)tabletDate.FontSize=11;else tabletDate.ClearValue(TextBlock.FontSizeProperty);
+        time.FontSize=bottom?16:13;power.FontSize=bottom?16:13;
+        time.FontWeight=power.FontWeight=bottom?FontWeights.Medium:FontWeights.Normal;
+        if(tabletDate!=null){
+            tabletDate.TextAlignment=bottom?TextAlignment.Center:TextAlignment.Left;
+            if(bottom)tabletDate.FontSize=11;else tabletDate.ClearValue(TextBlock.FontSizeProperty);
+        }
         trayArrow.BeginAnimation(RotateTransform.AngleProperty,null);
         trayArrow.Angle=bottom?180:0;
         iconNames=null;DrawApps();
@@ -302,10 +344,10 @@ internal sealed partial class ShellBars : Window {
         double inward=AtBottom?-delta.Y:delta.Y;
         return inward>=26&&inward>=Math.Abs(delta.X);
     }
-    TabletDesktop tablet;
-    TabletCenter tabletCenter;
-    TabletHomeEdge homeEdge;
-    internal TabletKeyboard Keyboard {get;private set;}
+    TabletSurface tablet;
+    Window tabletCenter;
+    TabletEdgeWindow homeEdge;
+    internal TabletInputKeyboard Keyboard {get;private set;}
     internal System.Drawing.Point? TabletLaunchOrigin {get{return tablet==null?null:tablet.LaunchOrigin;}}
     internal Action RevealTabletDock;
     void ReturnTabletHome(){
@@ -347,13 +389,14 @@ internal sealed partial class ShellBars : Window {
             if(tablet==null){CloseTablet();return;}
             tabletLeaving=true;tablet.Leave(CloseTablet);return;
         }
-        RequestTablet(true);int request=++tabletRevision;
         try{
+            if(!TabletComponent.Authorize(HostWindow))return;
+            RequestTablet(true);int request=++tabletRevision;
             if(TabletCorners!=null)await TabletCorners.PauseForTablet();
             if(request!=tabletRevision)return;
-            tablet=new TabletDesktop(TabletDesktop.Host,TabletLaunch,ShowTabletCenter){StatusBarAtBottom=AtBottom};
-            Keyboard=new TabletKeyboard();
-            homeEdge=new TabletHomeEdge(()=>{if(RevealTabletDock!=null)RevealTabletDock();},ReturnTabletHome);
+            tablet=TabletComponent.Open(TabletLaunch,ShowTabletCenter);tablet.StatusBarAtBottom=AtBottom;
+            Keyboard=tablet.CreateKeyboard();
+            homeEdge=tablet.CreateEdge(()=>{if(RevealTabletDock!=null)RevealTabletDock();},ReturnTabletHome);
             ReturnTabletHome();
             UpdateTabletBar();}
         catch(Exception error){CloseTablet();RunLog.Error("tablet.desktop",error);MessageBox.Show("无法打开平板桌面。请确认 Windows 桌面资源管理器正在运行。","平板模式");}
@@ -362,9 +405,8 @@ internal sealed partial class ShellBars : Window {
         if(tablet==null||!tablet.Alive||tabletLeaving)return;
         Dismiss();closeLauncher();
         if(tabletCenter!=null)tabletCenter.Close();
-        var center=new TabletCenter(controls,TabletMessages==null?null:TabletMessages());
+        var center=tablet.CreateCenter(controls,TabletMessages==null?null:TabletMessages(),this);
         center.Owner=HostWindow;
-        center.AttachDesktop(tablet,this);
         tabletCenter=center;center.Closed+=(s,e)=>{if(tabletCenter==center)tabletCenter=null;};
         center.Show();center.Activate();
     }
@@ -428,7 +470,8 @@ internal sealed partial class ShellBars : Window {
         barLayout.ContextMenuOpening+=(s,e)=>{if(IsEmbedded)StatusMenuOpening(s,e);};
         this.closeLauncher=closeLauncher;
         PanelGlass.DockTintChanged+=OnDockTintChanged;
-        Closed+=(s,e)=>{PanelGlass.DockTintChanged-=OnDockTintChanged;CloseTablet();StopClassicTrayTracking();ReleasePreparation();ClearTrayGlass();};
+        TabletComponent.Disabled+=CloseTablet;
+        Closed+=(s,e)=>{TabletComponent.Disabled-=CloseTablet;PanelGlass.DockTintChanged-=OnDockTintChanged;CloseTablet();StopClassicTrayTracking();ReleasePreparation();ClearTrayGlass();};
         SourceInitialized+=(s,e)=>{barHandle=new WindowInteropHelper(this).Handle;HwndSource.FromHwnd(barHandle).AddHook(NoActivateOnClick);};
         Title="Chino Docker design 状态栏";Left=0;Top=0;Width=SystemParameters.PrimaryScreenWidth;Height=34;WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;ShowInTaskbar=false;Topmost=false;ShowActivated=false;ResizeMode=ResizeMode.NoResize;
         var layout=barLayout;row.HorizontalAlignment=HorizontalAlignment.Right;layout.Children.Add(row);
@@ -481,25 +524,17 @@ internal sealed partial class ShellBars : Window {
         topItems=row.Children.Cast<UIElement>().ToArray();
         quickButton.Text="\uE9E9";AddGlyph(quickButton,"控制中心",()=>Panel("控制中心",quickButton));
         row.Children.Remove(quickButton);
-        bottomDivider=new Border{Width=1,Height=22,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(5,0,5,0),Background=new SolidColorBrush(Color.FromArgb(115,255,255,255))};
+        bottomDivider=new Border{Width=1,Height=24,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(3,0,3,0),Background=new SolidColorBrush(Color.FromArgb(115,255,255,255))};
         moreButton=new Button{Content=new TextBlock{Text="···",FontSize=16,Foreground=Brushes.White},Style=new Style(typeof(Button)),
-            Template=cellTemplate,Height=36,Width=30,ToolTip="更多状态栏操作",VerticalAlignment=VerticalAlignment.Center,Cursor=Cursors.Hand};
+            Template=cellTemplate,Height=44,Width=BottomCell,ToolTip="更多状态栏操作",VerticalAlignment=VerticalAlignment.Center,Cursor=Cursors.Hand};
         AutomationProperties.SetName(moreButton,"更多状态栏操作");
         RegisterBottomInk(moreButton,(TextBlock)moreButton.Content);
         moreButton.Click+=(s,e)=>OpenStatusMore();
-        bottomItems=new UIElement[]{StatusLabel(quickButton,"控制中心",30),StatusLabel(time,"日历",68),bottomDivider,
-            trayButton,appIcons,StatusLabel(net,"控制中心",30),StatusLabel(bluetooth,"控制中心",30),
-            StatusLabel(audio,"控制中心",30),StatusLabel(power,"电源",38),powerMenu,moreButton};
+        bottomItems=new UIElement[]{StatusLabel(quickButton,"控制中心",BottomCell),StatusLabel(time,"日历",BottomClockWidth),bottomDivider,
+            trayButton,appIcons,StatusLabel(net,"控制中心",BottomCell),StatusLabel(bluetooth,"控制中心",BottomCell),
+            StatusLabel(audio,"控制中心",BottomCell),StatusLabel(power,"电源",BottomPowerWidth),powerMenu,moreButton};
         tabletBar.Margin=new Thickness(-8,0,-10,0);tabletBar.Background=BarHitSurface;tabletBar.Visibility=Visibility.Collapsed;
         tabletBar.HorizontalAlignment=HorizontalAlignment.Stretch;
-        var homeBrand=TabletDesktop.Button("返回普通桌面",ToggleTablet);
-        homeBrand.MinWidth=48;homeBrand.Height=32;homeBrand.Padding=new Thickness(2);HardwareBrand.Show(homeBrand);
-        var homeLeft=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Left};
-        homeLeft.Children.Add(homeBrand);homeLeft.Children.Add(tabletDate);tabletBar.Children.Add(homeLeft);
-        tabletDate.Text=DateTime.Now.ToString("HH:mm   M月d日 ddd",System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));tabletStatus.Text="控制中心   ﹀";
-        tabletDate.VerticalAlignment=VerticalAlignment.Center;tabletDate.Margin=new Thickness(8,0,0,0);tabletDate.Foreground=Brushes.White;
-        tabletStatus.HorizontalAlignment=HorizontalAlignment.Right;tabletStatus.VerticalAlignment=VerticalAlignment.Center;
-        tabletStatus.Foreground=Brushes.White;tabletStatus.Margin=new Thickness(8,0,12,0);tabletBar.Children.Add(tabletStatus);
         layout.Children.Add(tabletBar);
         Stylus.SetIsPressAndHoldEnabled(tabletBar,false);
         Action<Point> tapBar=p=>{
@@ -548,7 +583,7 @@ internal sealed partial class ShellBars : Window {
         };
         layout.PreviewMouseLeftButtonDown+=(s,e)=>{
             if(!TabletActive)return;
-            if(TabletDesktop.PromotedTouch(e,lastTouch)){e.Handled=true;return;}
+            if(TouchPromotion.IsPromoted(e,lastTouch)){e.Handled=true;return;}
             if(edgeFinger!=null)return;
             edgePress=e.GetPosition(layout);layout.CaptureMouse();e.Handled=true;
         };
@@ -561,7 +596,7 @@ internal sealed partial class ShellBars : Window {
         };
         layout.PreviewMouseLeftButtonUp+=(s,e)=>{
             if(!TabletActive)return;
-            if(TabletDesktop.PromotedTouch(e,lastTouch)){e.Handled=true;return;}
+            if(TouchPromotion.IsPromoted(e,lastTouch)){e.Handled=true;return;}
             if(!edgePress.HasValue)return;
             var p=edgePress.Value;edgePress=null;layout.ReleaseMouseCapture();e.Handled=true;
             if((e.GetPosition(layout)-p).Length<14){
@@ -817,7 +852,8 @@ internal sealed partial class ShellBars : Window {
             var icon=new Border{Width=21,Height=21,CornerRadius=new CornerRadius(6),Margin=new Thickness(2,0,2,0),Background=new SolidColorBrush(Color.FromRgb(64,116,161)),Child=label,ToolTip=name,Cursor=Cursors.Hand};
             if(AtBottom){
                 icon.IsHitTestVisible=false;
-                var hit=new Button{Content=icon,Height=36,Width=30,Template=cellTemplate,Style=new Style(typeof(Button)),
+                icon.Width=icon.Height=24;label.FontSize=15;
+                var hit=new Button{Content=icon,Height=44,Width=BottomCell,Template=cellTemplate,Style=new Style(typeof(Button)),
                     Cursor=Cursors.Hand,ToolTip=name,VerticalAlignment=VerticalAlignment.Center};
                 AutomationProperties.SetName(hit,name);
                 hit.Click+=(s,e)=>{closeLauncher();Dismiss();OpenTrayApp(target,hit);};appIcons.Children.Add(hit);
@@ -1089,6 +1125,7 @@ internal sealed partial class ShellBars : Window {
     void UpdateClock(){
         var now=DateTime.Now;
         time.Text=now.ToString(AtBottom?"HH:mm\nyyyy/MM/dd":"HH:mm",System.Globalization.CultureInfo.InvariantCulture);
+        if(tabletDate==null)return;
         tabletDate.Text=now.ToString(AtBottom?"HH:mm\nM月d日":"HH:mm   M月d日 ddd",System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
         tabletStatus.Text=AtBottom&&IsEmbedded&&dockHost.ActualWidth<220?"▴":(AtBottom?"控制中心   ▴   ":"控制中心   ﹀   ")+power.Text;
     }
@@ -1111,7 +1148,7 @@ internal sealed partial class ShellBars : Window {
         var arcs=new System.Windows.Shapes.Path{
             Data=Geometry.Parse("M1,5 Q8,-0.5 15,5 M3.4,8 Q8,4 12.6,8 M5.8,11 Q8,9.1 10.2,11 M8,13.5 L8.1,13.5"),
             Stroke=Brushes.White,StrokeThickness=1.7,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
-            Width=17,Height=16,IsHitTestVisible=false};
+            Width=inkSource==null?17:22,Height=inkSource==null?16:21,Stretch=inkSource==null?Stretch.None:Stretch.Uniform,IsHitTestVisible=false};
         if(inkSource!=null)arcs.SetBinding(System.Windows.Shapes.Shape.StrokeProperty,
             new System.Windows.Data.Binding("Foreground"){Source=inkSource});
         return new System.Windows.Documents.InlineUIContainer(arcs){BaselineAlignment=BaselineAlignment.Center};

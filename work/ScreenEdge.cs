@@ -10,8 +10,26 @@ internal sealed class ScreenEdge : IDisposable {
     }
     [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint message,ref Data data);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr window,string name);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string message);
     [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
+    internal static bool ShouldReplaceTaskbar(DockFeature features){
+        return (features&(DockFeature.Dock|DockFeature.ShowNativeTaskbar))==DockFeature.Dock;
+    }
+    internal static int BottomWithTaskbar(System.Drawing.Rectangle screen,int workBottom,System.Drawing.Rectangle tray){
+        // Explorer slides the actual HWND when auto-hide is enabled; its working
+        // area alone does not describe the visible taskbar during that slide.
+        bool atBottom=tray.Left<=screen.Left+2&&tray.Right>=screen.Right-2&&
+            tray.Bottom>=screen.Bottom-2&&tray.Top>=screen.Top+screen.Height/2;
+        return Math.Min(workBottom,atBottom?tray.Top:screen.Bottom);
+    }
+    internal static int NativeBottom(System.Drawing.Rectangle screen,int workBottom){
+        var h=FindWindow("Shell_TrayWnd",null);
+        Desktop.Rect rect;
+        if(h==IntPtr.Zero||!Desktop.IsWindowVisible(h)||GetProp(h,"LumaDock.ShellRegion")!=IntPtr.Zero||
+            !Desktop.GetWindowRect(h,out rect))return workBottom;
+        return BottomWithTaskbar(screen,workBottom,System.Drawing.Rectangle.FromLTRB(rect.Left,rect.Top,rect.Right,rect.Bottom));
+    }
     internal static bool NativeAutoHide(){
         var d=new Data{Size=(uint)Marshal.SizeOf(typeof(Data))};
         return (SHAppBarMessage(4,ref d).ToUInt64()&1)!=0;

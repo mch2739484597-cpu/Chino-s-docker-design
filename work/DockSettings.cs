@@ -6,7 +6,7 @@ using System.Windows.Media;
 using Microsoft.Win32;
 
 [Flags]
-internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, IslandNotifications=512, BottomBar=1024, All=Dock|Motion|Island|Bar }
+internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, IslandNotifications=512, BottomBar=1024, ShowNativeTaskbar=2048, All=Dock|Motion|Island|Bar }
 
 internal sealed class DockSettings : Window {
     internal static bool FollowWindowsMotion;
@@ -50,7 +50,8 @@ internal sealed class DockSettings : Window {
         Grid.SetRow(scroll,1);layout.Children.Add(scroll);
         Section("桌面与窗口");
         foreach(var entry in new[]{
-            Tuple.Create(DockFeature.Dock,"Dock 栏","固定应用、窗口预览和开始菜单。关闭后显示 Windows 任务栏。"),
+            Tuple.Create(DockFeature.Dock,"Dock 栏","固定应用、窗口预览和开始菜单。"),
+            Tuple.Create(DockFeature.ShowNativeTaskbar,"保留 Windows 原生任务栏","开启后，Dock 显示在底部 Windows 任务栏上方，并跟随系统的自动隐藏设置。可单独关闭下方的「状态栏」。"),
             Tuple.Create(DockFeature.Motion,"最小化动画","窗口收向图标，打开和还原时展开。关闭后使用系统动画。"),
             Tuple.Create(DockFeature.Island,"灵动岛","在屏幕顶部查看歌曲、播放进度和媒体控制。"),
             Tuple.Create(DockFeature.Bar,"状态栏","显示控制中心、通知区域、日历和电源。"),
@@ -76,6 +77,9 @@ internal sealed class DockSettings : Window {
             }
         }
         AddWindowAccentSetting();
+        Section("平板模式");
+        var tablet=Row("启用平板模式组件","首次使用时离线加载。关闭会退出平板桌面，释放触摸键盘、手势和桌面图像。",TabletComponent.Choice==true,TabletComponent.SetEnabled);
+        Activated+=(s,e)=>tablet.IsChecked=TabletComponent.Choice==true;
         Section("消息通知");
         var position=Choices("通知显示位置",new[]{"右上角横幅","灵动岛"});
         position.SelectedIndex=(value&DockFeature.IslandNotifications)!=0?1:0;

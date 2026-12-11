@@ -1,6 +1,8 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -17,16 +19,49 @@ internal sealed class WindowFrame {
     [DllImport("gdi32.dll")]static extern bool StretchBlt(IntPtr dest,int dx,int dy,int dw,int dh,IntPtr source,int sx,int sy,int sw,int sh,uint rop);
     [DllImport("dwmapi.dll",EntryPoint="DwmGetWindowAttribute")]
     static extern int VisibleBounds(IntPtr h,int attribute,out Desktop.Rect bounds,int bytes);
-    internal readonly byte[] Pixels;
+    readonly byte[] storage;
+    readonly bool compressed;
+    internal int StoredBytes {get{return storage.Length;}}
+    internal byte[] Pixels {
+        get{
+            if(!compressed)return storage;
+            var pixels=new byte[Texture.Width*Texture.Height*4];
+            using(var source=new MemoryStream(storage,false))
+            using(var deflate=new DeflateStream(source,CompressionMode.Decompress)){
+                int read=0;
+                while(read<pixels.Length){
+                    int count=deflate.Read(pixels,read,pixels.Length-read);
+                    if(count==0)throw new InvalidDataException("Incomplete window snapshot.");
+                    read+=count;
+                }
+            }
+            return pixels;
+        }
+    }
     internal readonly Rectangle Bounds;
     internal readonly Size Texture;
     readonly Rectangle displayAtCapture;
     internal readonly int CapturedAt=Environment.TickCount;
     internal readonly int ProcessId;
     internal readonly uint ThreadId;
-    WindowFrame(byte[] pixels, Rectangle bounds,Size texture,int pid,uint tid,Rectangle? display=null) {
+    WindowFrame(byte[] pixels, Rectangle bounds,Size texture,int pid,uint tid,Rectangle? display=null,bool compressed=false) {
         displayAtCapture=display??System.Windows.Forms.Screen.FromRectangle(bounds).Bounds;
-        Pixels=pixels; Bounds=bounds;Texture=texture; ProcessId=pid; ThreadId=tid;
+        storage=pixels;this.compressed=compressed;Bounds=bounds;Texture=texture; ProcessId=pid; ThreadId=tid;
+    }
+    internal WindowFrame Pack(){
+        if(compressed||storage.Length<512*1024)return this;
+        using(var output=new MemoryStream()){
+            // Stop on noisy photos/video frames before a second full-size buffer
+            // accumulates. Keep the original if compression cannot halve its size.
+            using(var codec=new DeflateStream(output,CompressionLevel.Fastest,true)){
+                for(int i=0;i<storage.Length;i+=65536){
+                    codec.Write(storage,i,Math.Min(65536,storage.Length-i));
+                    if(output.Length>=storage.Length/2)return this;
+                }
+            }
+            if(output.Length>=storage.Length/2)return this;
+            return new WindowFrame(output.ToArray(),Bounds,Texture,ProcessId,ThreadId,displayAtCapture,true);
+        }
     }
     internal bool Valid(IntPtr h) {return SameWindow(h)&&Allowed(h);}
     internal bool SameWindow(IntPtr h) {
@@ -48,12 +83,13 @@ internal sealed class WindowFrame {
         source.Freeze();return source;
     }
     internal WindowFrame Compact(){
+        var source=Pixels;
         int width=Math.Min(360,Texture.Width),height=Math.Max(1,Texture.Height*width/Texture.Width);
         if(height>260){width=Math.Max(1,width*260/height);height=260;}
         var pixels=new byte[width*height*4];
         for(int y=0;y<height;y++)for(int x=0;x<width;x++){
             int from=((y*Texture.Height/height)*Texture.Width+x*Texture.Width/width)*4,to=(y*width+x)*4;
-            pixels[to]=Pixels[from];pixels[to+1]=Pixels[from+1];pixels[to+2]=Pixels[from+2];
+            pixels[to]=source[from];pixels[to+1]=source[from+1];pixels[to+2]=source[from+2];
         }
         return new WindowFrame(pixels,Bounds,new Size(width,height),ProcessId,ThreadId,displayAtCapture);
     }

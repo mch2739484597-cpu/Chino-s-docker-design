@@ -11,7 +11,7 @@ using System.Windows.Threading;
 using System.Windows.Media.Imaging;
 using System.Windows.Media.Effects;
 
-internal sealed class TabletCenter : Window {
+internal sealed class TabletCenter : Window, ITabletQuickControls {
     readonly Grid canvas=new Grid{ClipToBounds=true};
     readonly bool controls;
     ImageSource frostedScene;
@@ -213,7 +213,11 @@ internal sealed class TabletCenter : Window {
     Button play;
     TextBlock mediaTitle;
     bool readingMedia;
-    internal Border MediaTile(){
+    Border ITabletQuickControls.GlassPanel(UIElement child,int radius){return Glass(child,radius);}
+    Border ITabletQuickControls.LevelPanel(string title,Slider slider,Button action){return Level(title,slider,action);}
+    void ITabletQuickControls.Hold(Button button,Action action){TabletHold.Attach(button,action);}
+    bool ITabletQuickControls.ToggleFlight(){return TabletRadio.ToggleFlight();}
+    public Border MediaTile(){
         var body=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
         mediaTitle=Text("未在播放",15);mediaTitle.Margin=new Thickness(6,4,4,10);body.Children.Add(mediaTitle);
         var transport=new UniformGrid{Columns=3};

@@ -15,8 +15,8 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.3.2.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.3.2")]
+[assembly:System.Reflection.AssemblyFileVersion("2.3.3.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.3.3")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -72,7 +72,7 @@ internal sealed partial class Dock : Window {
     readonly Grid dockFace=new Grid{HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Bottom};
     readonly Grid appSlot=new Grid();
     readonly Grid statusSlot=new Grid{Height=44,VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent,Visibility=Visibility.Collapsed};
-    readonly Border statusDivider=new Border{Width=1,Height=30,Margin=new Thickness(7,0,7,0),VerticalAlignment=VerticalAlignment.Center,
+    readonly Border statusDivider=new Border{Width=1,Height=30,Margin=new Thickness(5,0,6,0),VerticalAlignment=VerticalAlignment.Center,
         Background=Brush("#80FFFFFF"),Visibility=Visibility.Collapsed};
     readonly List<Entry> overflowEntries=new List<Entry>();
     bool dockStatusVisible,resetShelfWidth;
@@ -81,6 +81,7 @@ internal sealed partial class Dock : Window {
     internal FrameworkElement StatusBarBackdrop {get{return shelf;}}
     readonly ScaleTransform shelfScale=new ScaleTransform();
     readonly Image lens=new Image{Stretch=Stretch.Fill,IsHitTestVisible=false};
+    LiquidGlass.RimBuffer rimBuffer=new LiquidGlass.RimBuffer();
     readonly DispatcherTimer lensTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(4)};
     bool sampling;
     double baseWidth;
@@ -519,7 +520,14 @@ internal sealed partial class Dock : Window {
         bool merged=dock&&top&&Enabled(DockFeature.BottomBar);
         bool barAreaChange=first||((prior^next)&(DockFeature.Bar|DockFeature.AutoHideBar|DockFeature.BottomBar))!=0||
             (top&&Enabled(DockFeature.BottomBar)&&((prior^next)&DockFeature.Dock)!=0);
-        if(!first&&barAreaChange&&dock&&desktopLayout!=null)desktopLayout.BeforeBarChange();
+        bool replace=guardReady&&ScreenEdge.ShouldReplaceTaskbar(next);
+        bool taskbarChange=replacesTaskbar!=replace;
+        if(!first&&(barAreaChange||taskbarChange)&&dock&&desktopLayout!=null)desktopLayout.BeforeBarChange();
+        if(taskbarChange){
+            ShellBars.ReplaceTaskbar(replace);
+            replacesTaskbar=replace;
+        }
+        UpdateBottomBoundary();
         bool islandNotices=Enabled(DockFeature.IslandNotifications)&&Enabled(DockFeature.Island);
         if(banners!=null&&((top&&status==null)||(!top&&(status!=null||!islandNotices)))){
             banners.Dispose();banners=null;
@@ -576,17 +584,15 @@ internal sealed partial class Dock : Window {
         }
         if(dock){
             if(!IsVisible)Show();
-            if(guardReady&&!replacesTaskbar){ShellBars.ReplaceTaskbar(true);replacesTaskbar=true;}
             if(desktopLayout!=null&&(first||(prior&DockFeature.Dock)==0))desktopLayout.Refresh(true);
-            if(barAreaChange&&desktopLayout!=null)desktopLayout.AfterBarChange();
+            if((barAreaChange||taskbarChange)&&desktopLayout!=null)desktopLayout.AfterBarChange();
             lensTimer.Start();
             if(recoveryIcon!=null){recoveryIcon.Dispose();recoveryIcon=null;}
         }else{
             CloseLauncher();if(overview!=null)overview.Close();if(hoverPreview!=null)hoverPreview.Dismiss();
-            if(replacesTaskbar){ShellBars.ReplaceTaskbar(false);replacesTaskbar=false;}
             if(desktopIcons!=null)desktopIcons.RestoreVisibility();
             if(desktopLayout!=null&&(first||(prior&DockFeature.Dock)!=0))desktopLayout.Suspend();
-            lensTimer.Stop();StopAnimation();Hide();
+            lensTimer.Stop();lens.Source=null;rimBuffer=new LiquidGlass.RimBuffer();StopAnimation();Hide();
             if(recoveryIcon==null){
                 var menu=new System.Windows.Forms.ContextMenuStrip();menu.Items.Add("设置",null,(s,e)=>ShowSettings());menu.Items.Add("退出 Chino Docker design",null,(s,e)=>Close());
                 recoveryIcon=new System.Windows.Forms.NotifyIcon{Text="Chino Docker design 设置",Icon=appIcon.Value,ContextMenuStrip=menu,Visible=true};
@@ -606,8 +612,10 @@ internal sealed partial class Dock : Window {
         dockFace.Margin=visible?new Thickness(0,0,0,shelf.Margin.Bottom):new Thickness(0);
         // Running dots sit below the icon. Their seven DIPs should not shift the icon's visual centre.
         row.VerticalAlignment=visible?VerticalAlignment.Center:VerticalAlignment.Bottom;
+        row.HorizontalAlignment=visible?HorizontalAlignment.Right:HorizontalAlignment.Center;
+        shelf.RenderTransformOrigin=visible?new Point(1,1):new Point(.5,1);
         row.Margin=visible?new Thickness(0,7,0,0):new Thickness(10,0,10,5);
-        if(!visible)appSlot.Width=Double.NaN;
+        if(!visible){appSlot.Width=Double.NaN;appSlot.Margin=new Thickness(0);}
         ClipAppSlot();
         signature=null;
     }
@@ -903,8 +911,23 @@ internal sealed partial class Dock : Window {
     IntPtr barApplication;
     Color? captionTint;
     bool BottomBar {get{return status!=null&&status.AtBottom;}}
+    int dockBottomPixels;
+    void UpdateBottomBoundary(){
+        var monitor=System.Windows.Forms.Screen.PrimaryScreen;
+        if(replacesTaskbar)dockBottomPixels=monitor.Bounds.Bottom;
+        else if(Enabled(DockFeature.ShowNativeTaskbar))dockBottomPixels=ScreenEdge.NativeBottom(monitor.Bounds,monitor.WorkingArea.Bottom);
+        else dockBottomPixels=monitor.WorkingArea.Bottom;
+        if(Enabled(DockFeature.Dock)){
+            double y=UnreservedBottom()-Height-4;
+            if(Top!=y)Top=y;
+        }
+    }
     double UnreservedBottom(){
-        return replacesTaskbar?SystemParameters.PrimaryScreenHeight:SystemParameters.WorkArea.Bottom;
+        return dockBottomPixels/VisualTreeHelper.GetDpi(this).DpiScaleY;
+    }
+    bool AtDockEdge(System.Drawing.Point mouse,System.Drawing.Rectangle screen){
+        return DockShelfOverlap.AtBottomEdge(mouse,screen)||Enabled(DockFeature.ShowNativeTaskbar)&&
+            screen.Contains(mouse)&&mouse.Y>=dockBottomPixels-2&&mouse.Y<dockBottomPixels;
     }
     void PlaceUnreservedBar(bool hidden,bool animate){
         var area=SystemParameters.WorkArea;
@@ -944,7 +967,7 @@ internal sealed partial class Dock : Window {
             var zone=System.Drawing.Rectangle.FromLTRB((int)Math.Floor(status.Left*dpi.DpiScaleX),
                 (int)Math.Floor((bottom-status.Height)*dpi.DpiScaleY),(int)Math.Ceiling((status.Left+status.Width)*dpi.DpiScaleX),
                 (int)Math.Ceiling(bottom*dpi.DpiScaleY));
-            edge=DockShelfOverlap.AtBottomEdge(mouse,screen)||zone.Contains(mouse)&&(mouse.Y>=zone.Bottom-3||mouse.X>=zone.Right-3);
+            edge=AtDockEdge(mouse,screen)||zone.Contains(mouse)&&(mouse.Y>=zone.Bottom-3||mouse.X>=zone.Right-3);
             if(auto&&!filled)filled=statusOverlap.Occupied(Desktop.GetForegroundWindow(),ownPid,zone,
                 System.Windows.Forms.Screen.PrimaryScreen);
         }
@@ -1007,6 +1030,7 @@ internal sealed partial class Dock : Window {
         }
         if(windowEvents!=null)windowEvents.CheckProtectedWindow();
         if(upperEdge!=null)upperEdge.Align();
+        UpdateBottomBoundary();
         bool large=LargeApplication();
         maximized=large;
         if(status!=null&&status.TabletActive)status.UpdateHomeEdge((large||IsTabletApp(foreground))&&(dockHidden||!Enabled(DockFeature.Dock)));
@@ -1034,7 +1058,7 @@ internal sealed partial class Dock : Window {
         bool obstructed=!large&&!restingShelf.IsEmpty&&shelfOverlap.Occupied(foreground,ownPid,restingShelf,
             System.Windows.Forms.Screen.PrimaryScreen);
         bool autoHideDock=large||obstructed;
-        bool bottom=DockShelfOverlap.AtBottomEdge(mouse,screen);
+        bool bottom=AtDockEdge(mouse,screen);
         bool enteringFullscreen=fullscreen!=IntPtr.Zero&&fullscreen!=fullscreenWindow;
         bool enteringOverlap=obstructed&&!previouslyObstructed;
         previouslyObstructed=obstructed;
@@ -1078,8 +1102,15 @@ internal sealed partial class Dock : Window {
         var origin=PointToScreen(new Point((ActualWidth-baseWidth)/2,Height-80));
         sampling=true;
         try{
-            var image=await System.Threading.Tasks.Task.Run(()=>LiquidGlass.Sample((int)origin.X,(int)origin.Y,w,h));
-            if(!closing && image!=null && Math.Abs(baseWidth*dpi.M11-w)<1)lens.Source=image;
+            var buffer=rimBuffer;
+            var pixels=await System.Threading.Tasks.Task.Run(()=>LiquidGlass.Sample((int)origin.X,(int)origin.Y,w,h,buffer));
+            if(!closing&&buffer==rimBuffer&&pixels!=null&&Math.Abs(baseWidth*dpi.M11-w)<1){
+                var target=lens.Source as WriteableBitmap;
+                if(target==null||target.PixelWidth!=w||target.PixelHeight!=h)
+                    target=new WriteableBitmap(w,h,96,96,PixelFormats.Pbgra32,null);
+                target.WritePixels(new Int32Rect(0,0,w,h),pixels,4*w,0);
+                if(lens.Source!=target)lens.Source=target;
+            }
         }catch(System.ComponentModel.Win32Exception){}catch(ArgumentException){}finally{sampling=false;}
     }
     static string Identity(Entry e){
@@ -1208,7 +1239,7 @@ internal sealed partial class Dock : Window {
         entries.Add(new Entry("回收站","\uE74D","#ABC9DE","#638098",()=>Launch("explorer.exe","shell:RecycleBinFolder")));
         entries.Add(new Entry("Dock 菜单","\uE712","#536178","#303A4C",()=>{ContextMenu.PlacementTarget=row;ContextMenu.IsOpen=true;}));
         ApplyTileOrder(entries);
-        double statusWidth=dockStatusVisible?Math.Min(500,Math.Max(185,area.Width*.38)):0;
+        double statusWidth=dockStatusVisible&&status!=null?status.MeasureDockStatus(Math.Min(560,Math.Max(160,area.Width*.39))):0;
         double statusSpace=dockStatusVisible?statusWidth+statusDivider.Width+statusDivider.Margin.Left+statusDivider.Margin.Right:0;
         double appsWidth=area.Width-statusSpace;
         string geometry=area.ToString()+"|"+statusSpace;
@@ -1253,10 +1284,14 @@ internal sealed partial class Dock : Window {
         baseWidth=Math.Min(Width-20,entries.Count*(unit+10)+44+statusSpace);
         if(dockStatusVisible){
             // The app icons animate inside their own column. Keep tray and clock hit targets stationary.
-            appZoomRoom=Math.Min(64,Math.Max(0,Width-20-baseWidth));
             double divider=row.Children.Contains(tileDivider)?tileDivider.Width+tileDivider.Margin.Left+tileDivider.Margin.Right:0;
-            appSlot.Width=entries.Count*(unit+10)+divider+appZoomRoom;
-            baseWidth+=appZoomRoom;
+            double appWidth=entries.Count*(unit+10)+divider;
+            baseWidth=appWidth+statusSpace+26;
+            appZoomRoom=Math.Min(64,Math.Max(0,(Width-baseWidth)/2-2));
+            // Grow leftwards on hover. The glass and the app row share a fixed right edge
+            // so there is no empty magnification gutter between the last app and the status controls.
+            appSlot.Width=appWidth+appZoomRoom;
+            appSlot.Margin=new Thickness(-appZoomRoom,0,0,0);
         }
         shelf.Width=baseWidth;
         shelfScale.ScaleX=visibleWidth>0&&!dockStatusVisible&&!resetShelfWidth?visibleWidth/baseWidth:1;
@@ -1275,7 +1310,6 @@ internal sealed partial class Dock : Window {
                 slot.AnimateAtDisplayRate(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?230:0)));
             }
         }
-        Top=(replacesTaskbar?SystemParameters.PrimaryScreenHeight:area.Bottom)-Height-4;
         StartAnimation();RefreshLens();
         ContextMenu=DockMenu();
         }finally{refreshing=false;}
@@ -1383,7 +1417,7 @@ internal sealed partial class Dock : Window {
         };
         stack.LostTouchCapture+=(s,e)=>{if(e.TouchDevice==tileFinger)tileFinger=null;};
         stack.MouseLeftButtonDown+=(s,e)=>{
-            if(TabletDesktop.PromotedTouch(e,tileTouch)){e.Handled=true;return;}
+            if(TouchPromotion.IsPromoted(e,tileTouch)){e.Handled=true;return;}
             if(closing)return;
             pressedTile=stack;pressedAt=System.Windows.Forms.Cursor.Position;pressedOrigin=TileCenter(tile);
             pressInDock=e.GetPosition(this);gripX=e.GetPosition(stack).X;
@@ -1522,7 +1556,8 @@ internal sealed partial class Dock : Window {
             moving|=scale!=target;
         }
         double tx=1+(extraWidth+(hover?9:0))/Math.Max(1,baseWidth)+.052*pulse;
-        tx=Math.Min(tx,Math.Max(1,(Width-4)/Math.Max(1,baseWidth)));
+        double maxGrowth=dockStatusVisible?(Width-baseWidth)/2-2:Width-baseWidth-4;
+        tx=Math.Min(tx,1+Math.Max(0,maxGrowth)/Math.Max(1,baseWidth));
         double ty=1+(hover?.055:0)+.14*pulse;
         shelfScale.ScaleX=Spring(shelfScale.ScaleX,tx,ref frameVelocityX,elapsed);
         shelfScale.ScaleY=Spring(shelfScale.ScaleY,ty,ref frameVelocityY,elapsed);
@@ -1872,6 +1907,7 @@ internal sealed partial class Dock : Window {
                 dock.launcher.Close();app.Shutdown(ok?0:2);
             };timer.Start();}
             if(preview)return app.Run(dock);
+            dock.Loaded+=(s,e)=>dock.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>TabletComponent.FirstRun(dock)));
             if(!args.Contains("--from-setup")){
                 Action checkShortcuts=()=>{
                     try{if(NativeShortcuts.NeedsRepair())NativeShortcuts.StartRepair(false);}

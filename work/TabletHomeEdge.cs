@@ -6,7 +6,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Runtime.InteropServices;
 
-internal sealed class TabletHomeEdge : Window {
+internal sealed class TabletHomeEdge : TabletEdgeWindow {
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr window,int index,int value);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(System.Drawing.Point point);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int cx,int cy,uint flags);
@@ -18,20 +18,20 @@ internal sealed class TabletHomeEdge : Window {
     readonly Grid gestureArea;
     readonly Action returnHome;
     DateTime guardUntil,lastDismissal;
-    bool capturedGesture,completedGesture,homeAfterStart;
+    bool capturedGesture,completedGesture,homeAfterStart,nativeTaskbarExposed;
     [StructLayout(LayoutKind.Sequential)] struct CursorInfo {
         public int Size,Flags; public IntPtr Cursor; public System.Drawing.Point Position;
     }
     [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo cursor);
-    internal void SetAppVisible(bool showHandle){center.Visibility=showHandle?Visibility.Visible:Visibility.Collapsed;}
+    internal override void SetAppVisible(bool showHandle){center.Visibility=showHandle?Visibility.Visible:Visibility.Collapsed;}
     // Explorer can open Start after release, or take a touch before WPF receives it.
-    internal void CheckStart(){
+    internal override void CheckStart(){
         var now=DateTime.UtcNow;
         if(!IsVisible)return;
         var cursor=new CursorInfo{Size=Marshal.SizeOf(typeof(CursorInfo))};
         bool guarded=now<guardUntil;
         if(!guarded&&!homeAfterStart){
-            if(DesktopIcons.RecentShellShortcut)return;
+            if(nativeTaskbarExposed||DesktopIcons.RecentShellShortcut)return;
             if(!GetCursorInfo(ref cursor)||(cursor.Flags&2)==0)return;
             // During shell-owned gestures Windows leaves the mouse coordinates at their old location.
         }
@@ -100,7 +100,7 @@ internal sealed class TabletHomeEdge : Window {
             Point end=e.GetPosition(this);ReleaseMouseCapture();finish(end);
         };
     }
-    internal void LeaveStatusBarClear(ShellBars bar){
+    internal override void LeaveStatusBarClear(ShellBars bar){
         // Both windows can be topmost. Cut the shared pixels out of the home gesture
         // surface so taps and upward swipes starting on the status bar reach its controls.
         var area=new Rect(0,0,Width,Height);
@@ -112,13 +112,15 @@ internal sealed class TabletHomeEdge : Window {
             new RectangleGeometry(area),new RectangleGeometry(shared));
     }
     Rect lastShared=Rect.Empty,lastArea=Rect.Empty;
-    internal void Align(){
+    internal override void Align(){
         Width=SystemParameters.PrimaryScreenWidth;Left=0;
-        Top=SystemParameters.PrimaryScreenHeight-Height;
+        var screen=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+        int bottom=ScreenEdge.NativeBottom(screen,screen.Bottom);
+        nativeTaskbarExposed=bottom<screen.Bottom-2;
+        Top=bottom/VisualTreeHelper.GetDpi(this).DpiScaleY-Height;
         if(!IsVisible)return;
         var hwnd=new WindowInteropHelper(this).Handle;
-        var screen=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
-        var point=new System.Drawing.Point(screen.Left+screen.Width/2,screen.Bottom-2);
+        var point=new System.Drawing.Point(screen.Left+screen.Width/2,bottom-2);
         if(WindowFromPoint(point)!=hwnd)SetWindowPos(hwnd,new IntPtr(-1),0,0,0,0,0x13);
     }
 }

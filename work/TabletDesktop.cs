@@ -19,7 +19,7 @@ using Forms=System.Windows.Forms;
 
 // A child of Explorer's desktop view shares its stacking order, including Win+D.
 // Input is handled by this surface only. Applications have their own HWNDs.
-internal sealed class TabletDesktop : IDisposable {
+internal sealed class TabletDesktop : TabletSurface {
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr window,ref System.Drawing.Point point);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
@@ -37,9 +37,8 @@ internal sealed class TabletDesktop : IDisposable {
     readonly StackPanel dots=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center};
     readonly DispatcherTimer timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};
     readonly Action<string> launch;
-    internal System.Drawing.Point? LaunchOrigin {get;private set;}
     Image returning;
-    internal void AnimateReturn(WindowFrame frame){
+    internal override void AnimateReturn(WindowFrame frame){
         if(disposed||!Ready||!DockSettings.AnimationsEnabled)return;
         if(returning!=null)root.Children.Remove(returning);
         var rect=frame.Bounds;
@@ -58,14 +57,12 @@ internal sealed class TabletDesktop : IDisposable {
         });
     }
     readonly Action<bool> center;
-    internal bool StatusBarAtBottom;
     List<CatalogApp> items=new List<CatalogApp>();
-    readonly Dictionary<string,ImageSource> icons=new Dictionary<string,ImageSource>(StringComparer.OrdinalIgnoreCase);
     int page,pages=1,generation,iconPixels;
     double dpiScale=1;
     readonly Border loadingCover=new Border();
     bool disposed,loading,wallpaperReady,firstPageReady,revealing;
-    internal bool Ready {get{return !disposed&&loadingCover.Visibility==Visibility.Collapsed;}}
+    internal override bool Ready {get{return !disposed&&loadingCover.Visibility==Visibility.Collapsed;}}
     string stamp;
     TouchDevice contact;
     int? lastTouch;
@@ -150,11 +147,14 @@ internal sealed class TabletDesktop : IDisposable {
             LoadWallpaper();Refresh();
         }catch{Dispose();throw;}
     }
-    [DllImport("user32.dll")] static extern IntPtr GetMessageExtraInfo();
+    internal TabletDesktop(Action<string> launch,Action<bool> center):this(Host,launch,center){}
+    internal override TabletEdgeWindow CreateEdge(Action reveal,Action home){return new TabletHomeEdge(reveal,home);}
+    internal override TabletInputKeyboard CreateKeyboard(){return new TabletKeyboard();}
+    internal override Window CreateCenter(bool controls,MessageBanners messages,ShellBars bar){
+        var center=new TabletCenter(controls,messages);center.AttachDesktop(this,bar);return center;
+    }
     internal static bool PromotedTouch(MouseEventArgs e,int? handledTouch){
-        if(!handledTouch.HasValue||Math.Abs((long)unchecked(e.Timestamp-handledTouch.Value))>1000)return false;
-        if(e.StylusDevice!=null&&e.StylusDevice.TabletDevice.Type==TabletDeviceType.Touch)return true;
-        return (GetMessageExtraInfo().ToInt64()&0xffffff80L)==0xff515780L;
+        return TouchPromotion.IsPromoted(e,handledTouch);
     }
     Button HitButton(Point point){
         var hit=root.InputHitTest(point) as DependencyObject;
@@ -258,7 +258,7 @@ internal sealed class TabletDesktop : IDisposable {
             var revision=String.Join("/",Folders().Select(d=>Directory.GetLastWriteTimeUtc(d).Ticks.ToString()));
             if(stamp==revision)return;
             var list=await Task.Run(()=>Entries());if(disposed)return;
-            stamp=revision;items=list;icons.Clear();Layout();
+            stamp=revision;items=list;Layout();
         }catch(IOException){}catch(UnauthorizedAccessException){}finally{loading=false;}
     }
     void InterruptScroll(){
@@ -302,7 +302,7 @@ internal sealed class TabletDesktop : IDisposable {
         if(page>0)EnsurePage(page-1);
         if(page+1<pages)EnsurePage(page+1);
     }
-    internal void Leave(Action finished){
+    internal override void Leave(Action finished){
         if(!Ready){finished();return;}
         leaving=true;dragging=false;start=null;ReleaseContact();if(Mouse.Captured==root)root.ReleaseMouseCapture();
         area.IsHitTestVisible=dots.IsHitTestVisible=false;
@@ -310,7 +310,7 @@ internal sealed class TabletDesktop : IDisposable {
         TabletMotion.Move(dots,UIElement.OpacityProperty,dots.Opacity,0,130);
         TabletMotion.Move(area,UIElement.OpacityProperty,area.Opacity,0,150,()=>{if(leaving&&!disposed)finished();});
     }
-    internal void CancelLeave(){
+    internal override void CancelLeave(){
         leaving=false;area.IsHitTestVisible=dots.IsHitTestVisible=true;
         TabletMotion.Move(homeShift,TranslateTransform.YProperty,homeShift.Y,0,190);
         TabletMotion.Move(dots,UIElement.OpacityProperty,dots.Opacity,1,150);
@@ -341,8 +341,7 @@ internal sealed class TabletDesktop : IDisposable {
         int count=columns*rows;pages=Math.Max(1,(items.Count+count-1)/count);page=Math.Min(page,pages-1);
         tileSize=Math.Max(44,Math.Min(91,Math.Min(root.ActualWidth*.57/columns,(root.ActualHeight-185)/rows*.58)));
         dpiScale=VisualTreeHelper.GetDpi(root).DpiScaleX;
-        int requested=(int)Math.Ceiling((tileSize-6)*dpiScale);
-        if(iconPixels!=requested){iconPixels=requested;icons.Clear();}
+        iconPixels=(int)Math.Ceiling((tileSize-6)*dpiScale);
         pageViews.Clear();strip.Children.Clear();scroll.X=-page*root.ActualWidth;
         tiles=EnsurePage(page);UpdateDots();
         if(Ready)KeepNeighbours();
@@ -371,13 +370,13 @@ internal sealed class TabletDesktop : IDisposable {
             var fallback=Label(item.Name.Substring(0,1),size*.49);fallback.VerticalAlignment=VerticalAlignment.Center;
             var tile=new Border{Width=size,Height=size,CornerRadius=new CornerRadius(size*.22),
                 Background=new SolidColorBrush(Color.FromArgb(88,45,52,68)),Child=new Grid{Children={fallback,icon}}};
-            ImageSource image;if(icons.TryGetValue(item.Target,out image)){ShowIcon(icon,image);fallback.Visibility=Visibility.Hidden;}else batch.Add(Tuple.Create(item,icon));
+            batch.Add(Tuple.Create(item,icon));
             var name=Label(item.Name,15);name.Margin=new Thickness(0,5,0,0);name.FontWeight=FontWeights.Medium;
             TextOptions.SetTextFormattingMode(name,TextFormattingMode.Display);
             b.Content=new StackPanel{MaxWidth=Math.Max(70,root.ActualWidth*.86/columns-12),VerticalAlignment=VerticalAlignment.Center,Children={tile,name}};
             grid.Children.Add(b);
         }
-        PreparePage(batch,generation,iconPixels,index==page);
+        PreparePage(batch,generation,iconPixels,index==page,grid);
         return grid;
     }
     void UpdateDots(){
@@ -395,24 +394,29 @@ internal sealed class TabletDesktop : IDisposable {
         view.MaxWidth=bitmap.PixelWidth/dpiScale;view.MaxHeight=bitmap.PixelHeight/dpiScale;
         view.Source=image;
     }
-    async void PreparePage(List<Tuple<CatalogApp,Image>> batch,int ticket,int requested,bool first){
+    async void PreparePage(List<Tuple<CatalogApp,Image>> batch,int ticket,int requested,bool first,UniformGrid owner){
         var pending=new Queue<Tuple<CatalogApp,Image>>(batch);
-        var load=Task.WhenAll(LoadIcons(pending,ticket,requested),LoadIcons(pending,ticket,requested),LoadIcons(pending,ticket,requested));
+        var load=Task.WhenAll(LoadIcons(pending,ticket,requested,owner),LoadIcons(pending,ticket,requested,owner),LoadIcons(pending,ticket,requested,owner));
         // A disconnected shortcut may leave the shell provider waiting. Each tile
         // already has a vector label, so the desktop remains usable in that case.
         if(!load.IsCompleted)await Task.WhenAny(load,Task.Delay(3500));
         if(first&&!disposed&&ticket==generation){firstPageReady=true;Reveal();}
     }
-    async Task LoadIcons(Queue<Tuple<CatalogApp,Image>> pending,int ticket,int requested){
+    async Task LoadIcons(Queue<Tuple<CatalogApp,Image>> pending,int ticket,int requested,UniformGrid owner){
         while(pending.Count>0){
             var pair=pending.Dequeue();
-            if(disposed||ticket!=generation)return;
+            if(disposed||ticket!=generation||owner.Parent!=strip)return;
             ImageSource image=null;
             try{image=await Task.Run(()=>CatalogApp.DesktopIcon(pair.Item1.Target,Math.Max(256,requested)));}catch(Exception){}
-            if(disposed||ticket!=generation)return;
-            if(image!=null){icons[pair.Item1.Target]=image;ShowIcon(pair.Item2,image);((Grid)pair.Item2.Parent).Children[0].Visibility=Visibility.Hidden;}
+            if(disposed||ticket!=generation||owner.Parent!=strip)return;
+            if(image!=null){ShowIcon(pair.Item2,image);((Grid)pair.Item2.Parent).Children[0].Visibility=Visibility.Hidden;}
         }
     }
-    internal bool Alive{get{return !source.IsDisposed;}}
-    public void Dispose(){disposed=true;dragging=false;start=null;ReleaseContact();++generation;timer.Stop();if(!source.IsDisposed)source.Dispose();}
+    internal override bool Alive{get{return !source.IsDisposed;}}
+    public override void Dispose(){
+        if(disposed)return;
+        disposed=true;dragging=false;start=null;ReleaseContact();++generation;timer.Stop();
+        pageViews.Clear();items.Clear();strip.Children.Clear();root.Background=null;root.Children.Clear();
+        if(!source.IsDisposed)source.Dispose();
+    }
 }

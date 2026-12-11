@@ -22,6 +22,8 @@ internal sealed class WindowEvents : IDisposable {
     readonly IntPtr minHook,frontHook,destroyHook,showHook;
     readonly Dictionary<IntPtr,WindowFrame> frames=new Dictionary<IntPtr,WindowFrame>();
     readonly LinkedList<IntPtr> age=new LinkedList<IntPtr>();
+    readonly HashSet<IntPtr> pendingCompression=new HashSet<IntPtr>();
+    bool compressing;
     readonly Dictionary<IntPtr,Task<WindowFrame>> capturing=new Dictionary<IntPtr,Task<WindowFrame>>();
     readonly Dictionary<IntPtr,int> suppressed=new Dictionary<IntPtr,int>();
     readonly HashSet<IntPtr> observedMinimized=new HashSet<IntPtr>(),observing=new HashSet<IntPtr>();
@@ -40,24 +42,45 @@ internal sealed class WindowEvents : IDisposable {
         frontHook=SetWinEventHook(3,3,IntPtr.Zero,callback,0,0,2);
         destroyHook=SetWinEventHook(0x8001,0x8001,IntPtr.Zero,callback,0,0,2);
         showHook=SetWinEventHook(0x8002,0x8003,IntPtr.Zero,callback,0,0,2);
-        MinimizeEffect.Warm();
+        if(DockSettings.AnimationsEnabled)MinimizeEffect.Warm();
         Remember(Desktop.GetForegroundWindow());
     }
     void Store(IntPtr h,WindowFrame frame){
         Drop(h);
         const long cacheLimit=64L*1024*1024;
-        if(frame.Pixels.Length>cacheLimit)frame=frame.Compact();
-        while(bytes+frame.Pixels.Length>cacheLimit && age.First!=null){
-            var large=age.FirstOrDefault(w=>frames[w].Pixels.Length>400000);
+        if(frame.StoredBytes>cacheLimit)frame=frame.Compact();
+        while(bytes+frame.StoredBytes>cacheLimit && age.First!=null){
+            var large=age.FirstOrDefault(w=>frames[w].StoredBytes>400000);
             if(large==IntPtr.Zero){Drop(age.First.Value);continue;}
             var old=frames[large];var compact=old.Compact();frames[large]=compact;
-            bytes-=old.Pixels.Length-compact.Pixels.Length;
+            bytes-=old.StoredBytes-compact.StoredBytes;
         }
-        frames[h]=frame;age.AddLast(h);bytes+=frame.Pixels.Length;
+        frames[h]=frame;age.AddLast(h);bytes+=frame.StoredBytes;
+        if(frame.StoredBytes>=512*1024){pendingCompression.Add(h);CompressCachedFrames();}
+    }
+    async void CompressCachedFrames(){
+        if(compressing)return;
+        compressing=true;
+        try{
+            while(!disposed&&pendingCompression.Count!=0){
+                var h=pendingCompression.First();
+                pendingCompression.Remove(h);
+                WindowFrame original;
+                if(!frames.TryGetValue(h,out original))continue;
+                WindowFrame packed;
+                try{packed=await Task.Run(()=>original.Pack());}
+                catch(OutOfMemoryException){continue;} // Keep the existing frame when compression has no headroom.
+                WindowFrame current;
+                if(!disposed&&packed!=original&&frames.TryGetValue(h,out current)&&current==original){
+                    frames[h]=packed;
+                    bytes-=original.StoredBytes-packed.StoredBytes;
+                }
+            }
+        }finally{compressing=false;}
     }
     void Drop(IntPtr h){
         WindowFrame f;if(!frames.TryGetValue(h,out f))return;
-        bytes-=f.Pixels.Length;frames.Remove(h);age.Remove(h);
+        bytes-=f.StoredBytes;frames.Remove(h);age.Remove(h);pendingCompression.Remove(h);
     }
     internal WindowFrame Frame(IntPtr h){
         WindowFrame f;if(!frames.TryGetValue(h,out f))return null;
@@ -389,6 +412,6 @@ internal sealed class WindowEvents : IDisposable {
         disposed=true;UnhookWinEvent(minHook);UnhookWinEvent(frontHook);UnhookWinEvent(destroyHook);UnhookWinEvent(showHook);
         StopEffect(false);
         waiting.Clear();foreach(var h in suppressed.Keys.ToArray())ResetTransitions(h);
-        frames.Clear();age.Clear();
+        frames.Clear();age.Clear();pendingCompression.Clear();bytes=0;
     }
 }
