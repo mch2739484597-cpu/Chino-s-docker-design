@@ -44,9 +44,38 @@ public static class SplitShelfTest {
         bounds(1600,new Rectangle(0,1528,2560,72),1528);
         bounds(1600,new Rectangle(0,1570,2560,72),1570);
         bounds(1600,new Rectangle(0,1598,2560,72),1598);
+        bounds(1528,new Rectangle(0,1598,2560,72),1598);
+        bounds(1528,new Rectangle(0,1600,2560,72),1600);
         bounds(1600,new Rectangle(0,0,72,1600),1600);
         bounds(1600,new Rectangle(0,0,2560,72),1600);
         bounds(1600,new Rectangle(-2560,1528,2560,72),1600);
+        var exposure=native.GetMethod("VisibleNativeBottom",BindingFlags.Static|BindingFlags.NonPublic);
+        if((int)exposure.Invoke(null,new object[]{IntPtr.Zero,monitorBounds,1528})!=1600)
+            throw new Exception("A stale work-area reservation should not lift the Dock after Explorer disappears");
+        var step=app.GetType("Dock",true).GetMethod("FollowTaskbar",BindingFlags.Static|BindingFlags.NonPublic);
+        foreach(int hz in new[]{30,60,120,240}){
+            foreach(double factor in new[]{1d,1.5d,2d}){
+                double hidden=1080,raised=hidden-48*factor,y=hidden,velocity=0;
+                int distinct=0;
+                for(int frame=0;frame<hz/2;frame++){
+                    var args=new object[]{y,raised,velocity,1d/hz};
+                    double next=(double)step.Invoke(null,args);
+                    if(next>y||next<raised)throw new Exception("Dock rise reversed or overshot");
+                    if(Math.Round(y)!=Math.Round(next))distinct++;
+                    velocity=(double)args[2];y=next;
+                }
+                if(distinct<4||y!=raised||velocity!=0)throw new Exception("Dock rose in steps or did not settle at "+hz+" Hz");
+                // Reverse a partly finished hide as Explorer is requested again.
+                for(int frame=0;frame<hz;frame++){
+                    double target=frame<hz/20?hidden:raised;
+                    var args=new object[]{y,target,velocity,1d/hz};
+                    y=(double)step.Invoke(null,args);velocity=(double)args[2];
+                    if(y<raised||y>hidden)throw new Exception("Dock crossed the tray travel bounds after a reversal");
+                }
+                if(y!=raised)throw new Exception("Dock did not recover its open position after reversal");
+            }
+        }
+        Console.WriteLine("PASS 30/60/120/240 Hz smooth motion, 100/150/200% scaling, mid-flight reversal");
         var type=app.GetType("DockShelfOverlap",true);
         var overlap=type.GetMethod("OverlapsShelf",BindingFlags.Static|BindingFlags.NonPublic);
         var work=new Rectangle(0,40,1920,1040);
@@ -141,4 +170,4 @@ public static class SplitShelfTest {
 }
 '@
 [SplitShelfTest]::Run($appPath)
-'Passed 8 taskbar preferences, 7 placements, 15 overlap geometries, 5 edge positions and 17 native window checks.'
+'Passed 8 taskbar preferences, 9 placements, stale work-area fallback, 15 overlap geometries, 5 edge positions and 17 native window checks.'
