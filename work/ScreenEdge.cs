@@ -13,23 +13,70 @@ internal sealed class ScreenEdge : IDisposable {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr window,string name);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string message);
     [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
+    [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+    [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr h,uint flags);
+    [DllImport("user32.dll")]static extern bool ScreenToClient(IntPtr h,ref System.Drawing.Point point);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool PostMessage(IntPtr h,uint message,IntPtr wParam,IntPtr lParam);
     internal static bool ShouldReplaceTaskbar(DockFeature features){
         return (features&(DockFeature.Dock|DockFeature.ShowNativeTaskbar))==DockFeature.Dock;
     }
-    internal static int BottomWithTaskbar(System.Drawing.Rectangle screen,int workBottom,System.Drawing.Rectangle tray){
-        // Explorer slides the actual HWND when auto-hide is enabled; its working
-        // area alone does not describe the visible taskbar during that slide.
-        bool atBottom=tray.Left<=screen.Left+2&&tray.Right>=screen.Right-2&&
+    static bool BottomTaskbar(System.Drawing.Rectangle screen,System.Drawing.Rectangle tray){
+        return tray.Width>0&&tray.Height>0&&tray.Left<=screen.Left+2&&tray.Right>=screen.Right-2&&
             tray.Bottom>=screen.Bottom-2&&tray.Top>=screen.Top+screen.Height/2;
-        return Math.Min(workBottom,atBottom?tray.Top:screen.Bottom);
+    }
+    internal static int BottomWithTaskbar(System.Drawing.Rectangle screen,int workBottom,System.Drawing.Rectangle tray){
+        return BottomTaskbar(screen,tray)?Math.Min(screen.Bottom,tray.Top):workBottom;
+    }
+    static bool ReadTaskbar(IntPtr h,out System.Drawing.Rectangle tray){
+        tray=System.Drawing.Rectangle.Empty;
+        Desktop.Rect rect; int cloak;
+        if(h==IntPtr.Zero||!Desktop.IsWindowVisible(h)||GetProp(h,"LumaDock.ShellRegion")!=IntPtr.Zero||
+            !Desktop.GetWindowRect(h,out rect)||(Desktop.DwmGetWindowAttribute(h,14,out cloak,4)==0&&cloak!=0))return false;
+        tray=System.Drawing.Rectangle.FromLTRB(rect.Left,rect.Top,rect.Right,rect.Bottom);
+        return true;
+    }
+    internal static bool TaskbarOwnsPoint(IntPtr tray,int x,int y){
+        if(tray==IntPtr.Zero)return false;
+        var hit=WindowFromPoint(new System.Drawing.Point(x,y));
+        return hit==tray||hit!=IntPtr.Zero&&(GetAncestor(hit,2)==tray||GetAncestor(hit,3)==tray);
+    }
+    internal static int VisibleNativeBottom(IntPtr h,System.Drawing.Rectangle screen,int workBottom){
+        System.Drawing.Rectangle tray;
+        if(!ReadTaskbar(h,out tray))return screen.Bottom;
+        if(!BottomTaskbar(screen,tray))return workBottom;
+        int top=BottomWithTaskbar(screen,workBottom,tray);
+        if(top>=screen.Bottom)return screen.Bottom;
+        Desktop.Rect region;
+        int kind=GetWindowRgnBox(h,out region);
+        if(kind==1)return screen.Bottom; // An empty window region is still WS_VISIBLE.
+        if(kind>1)top=Math.Min(screen.Bottom,Math.Max(top,tray.Top+region.Top));
+        if(top>=screen.Bottom)return screen.Bottom;
+        int y=top+(screen.Bottom-top)/2;
+        // A maximized app can cover the Explorer HWND while its old work-area
+        // reservation survives. Sample across the strip so a floating widget or
+        // the Dock passing over its centre does not hide a genuinely exposed bar.
+        return TaskbarOwnsPoint(h,screen.Left+screen.Width/8,y)||
+            TaskbarOwnsPoint(h,screen.Right-1-screen.Width/8,y)||
+            TaskbarOwnsPoint(h,screen.Left+screen.Width/2,y)?top:screen.Bottom;
     }
     internal static int NativeBottom(System.Drawing.Rectangle screen,int workBottom){
-        var h=FindWindow("Shell_TrayWnd",null);
-        Desktop.Rect rect;
-        if(h==IntPtr.Zero||!Desktop.IsWindowVisible(h)||GetProp(h,"LumaDock.ShellRegion")!=IntPtr.Zero||
-            !Desktop.GetWindowRect(h,out rect))return workBottom;
-        return BottomWithTaskbar(screen,workBottom,System.Drawing.Rectangle.FromLTRB(rect.Left,rect.Top,rect.Right,rect.Bottom));
+        return VisibleNativeBottom(PrimaryTaskbar(),screen,workBottom);
     }
+    internal static void RevealNativeTaskbarAtEdge(IntPtr h,System.Drawing.Rectangle screen,System.Drawing.Point mouse){
+        if(!DockShelfOverlap.AtBottomEdge(mouse,screen))return;
+        System.Drawing.Rectangle tray;
+        if(!ReadTaskbar(h,out tray)||!BottomTaskbar(screen,tray))return;
+        if(!TaskbarOwnsPoint(h,mouse.X,mouse.Y)){
+            // Stay in Explorer's existing z-order band, without taking focus,
+            // showing a hidden window, or changing its auto-hide preference.
+            var band=(Desktop.GetWindowLong(h,-20)&8)!=0?new IntPtr(-1):IntPtr.Zero;
+            SetWindowPos(h,band,0,0,0,0,0x4213); // ASYNC | NOOWNERZORDER | NOACTIVATE | NOMOVE | NOSIZE
+        }else if(tray.Top<screen.Bottom-2)return;
+        var point=mouse;
+        if(ScreenToClient(h,ref point))
+            PostMessage(h,0x0200,IntPtr.Zero,new IntPtr(unchecked((point.X&65535)|(Math.Max(0,point.Y)<<16))));
+    }
+    internal static IntPtr PrimaryTaskbar(){return FindWindow("Shell_TrayWnd",null);}
     internal static bool NativeAutoHide(){
         var d=new Data{Size=(uint)Marshal.SizeOf(typeof(Data))};
         return (SHAppBarMessage(4,ref d).ToUInt64()&1)!=0;

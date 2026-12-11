@@ -15,8 +15,8 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.3.3.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.3.3")]
+[assembly:System.Reflection.AssemblyFileVersion("2.3.4.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.3.4")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -495,7 +495,7 @@ internal sealed partial class Dock : Window {
         refresh.Tick+=(s,e)=>{if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Refresh();UpdateDock();};
         MouseMove+=(s,e)=>StartAnimation(); MouseLeave+=(s,e)=>StartAnimation();
         Closing+=(s,e)=>{closing=true;shortcutArrows.Dispose();selection++;EndLaunch(opening);if(hoverPreview!=null)hoverPreview.Dismiss();if(overview!=null)overview.Close();if(banners!=null)banners.Dispose();if(windowEvents!=null)windowEvents.Dispose();if(volumeHud!=null)volumeHud.Close();edgeTimer.Stop();if(upperEdge!=null)upperEdge.Dispose();if(replacesTaskbar)ShellBars.ReplaceTaskbar(false);if(recoveryIcon!=null)recoveryIcon.Dispose();if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Suspend();if(settingsWindow!=null)settingsWindow.Close();if(desktopIcons!=null){desktopIcons.Dispose();desktopIcons=null;}if(island!=null)island.Close();if(status!=null)status.Close();};
-        Closed+=(s,e)=>{lensTimer.Stop();refresh.Stop();StopAnimation();};
+        Closed+=(s,e)=>{lensTimer.Stop();refresh.Stop();StopAnimation();StopTaskbarFrames();};
     }
     void ApplyFeatures(DockFeature next,bool first=false){
         if(RunLog.Enabled)RunLog.Event("features.applied","flags="+(int)next);
@@ -523,10 +523,12 @@ internal sealed partial class Dock : Window {
         bool replace=guardReady&&ScreenEdge.ShouldReplaceTaskbar(next);
         bool taskbarChange=replacesTaskbar!=replace;
         if(!first&&(barAreaChange||taskbarChange)&&dock&&desktopLayout!=null)desktopLayout.BeforeBarChange();
-        if(taskbarChange){
+        if(taskbarChange||(first&&guardReady&&Enabled(DockFeature.ShowNativeTaskbar))){
+            // An interrupted previous session may have left its region on Explorer.
             ShellBars.ReplaceTaskbar(replace);
             replacesTaskbar=replace;
         }
+        if(first||((prior^next)&(DockFeature.ShowNativeTaskbar|DockFeature.Dock))!=0)nativeMonitor=System.Drawing.Rectangle.Empty;
         UpdateBottomBoundary();
         bool islandNotices=Enabled(DockFeature.IslandNotifications)&&Enabled(DockFeature.Island);
         if(banners!=null&&((top&&status==null)||(!top&&(status!=null||!islandNotices)))){
@@ -911,23 +913,23 @@ internal sealed partial class Dock : Window {
     IntPtr barApplication;
     Color? captionTint;
     bool BottomBar {get{return status!=null&&status.AtBottom;}}
-    int dockBottomPixels;
-    void UpdateBottomBoundary(){
-        var monitor=System.Windows.Forms.Screen.PrimaryScreen;
-        if(replacesTaskbar)dockBottomPixels=monitor.Bounds.Bottom;
-        else if(Enabled(DockFeature.ShowNativeTaskbar))dockBottomPixels=ScreenEdge.NativeBottom(monitor.Bounds,monitor.WorkingArea.Bottom);
-        else dockBottomPixels=monitor.WorkingArea.Bottom;
-        if(Enabled(DockFeature.Dock)){
-            double y=UnreservedBottom()-Height-4;
-            if(Top!=y)Top=y;
-        }
-    }
     double UnreservedBottom(){
         return dockBottomPixels/VisualTreeHelper.GetDpi(this).DpiScaleY;
     }
     bool AtDockEdge(System.Drawing.Point mouse,System.Drawing.Rectangle screen){
         return DockShelfOverlap.AtBottomEdge(mouse,screen)||Enabled(DockFeature.ShowNativeTaskbar)&&
             screen.Contains(mouse)&&mouse.Y>=dockBottomPixels-2&&mouse.Y<dockBottomPixels;
+    }
+    bool PointerOnNativeTaskbar(System.Drawing.Point mouse,System.Drawing.Rectangle screen,System.Drawing.Rectangle restingShelf){
+        if(!Enabled(DockFeature.ShowNativeTaskbar)||!screen.Contains(mouse)||dockBottomPixels>=screen.Bottom-2)return false;
+        int probeY=mouse.Y;
+        if(mouse.Y<dockBottomPixels){
+            // Keep the two interactive surfaces connected across the Dock's small visual margin.
+            if(mouse.X<restingShelf.Left||mouse.X>=restingShelf.Right||mouse.Y<restingShelf.Bottom||
+                dockBottomPixels-mouse.Y>Math.Ceiling(8*nativeScale))return false;
+            probeY=Math.Min(screen.Bottom-1,dockBottomPixels+2);
+        }
+        return ScreenEdge.TaskbarOwnsPoint(ScreenEdge.PrimaryTaskbar(),mouse.X,probeY);
     }
     void PlaceUnreservedBar(bool hidden,bool animate){
         var area=SystemParameters.WorkArea;
@@ -1005,6 +1007,7 @@ internal sealed partial class Dock : Window {
         if(window.IsHitTestVisible==yield)window.IsHitTestVisible=!yield;
     }
     IntPtr fullscreenWindow;
+    IntPtr edgeTaskbar,edgeForeground;
     bool atBottomEdge,previouslyObstructed;
     readonly DockShelfOverlap shelfOverlap=new DockShelfOverlap();
     System.Drawing.Rectangle RestingShelfBounds(){
@@ -1040,6 +1043,12 @@ internal sealed partial class Dock : Window {
         bool coversTop=large && overview==null && WindowFrame.DisplayBounds(lastApplication).Top <
             screen.Top+34*VisualTreeHelper.GetDpi(this).DpiScaleY-2;
         var fullscreen=large&&DesktopIcons.Fullscreen(foreground)?foreground:IntPtr.Zero;
+        bool physicalEdge=!preview&&!replacesTaskbar&&Enabled(DockFeature.Dock)&&Enabled(DockFeature.ShowNativeTaskbar)&&
+            DockShelfOverlap.AtBottomEdge(mouse,screen)&&!FullscreenSession.NativePresentation(foreground);
+        var taskbar=physicalEdge?ScreenEdge.PrimaryTaskbar():IntPtr.Zero;
+        if(taskbar!=IntPtr.Zero&&(taskbar!=edgeTaskbar||foreground!=edgeForeground))
+            ScreenEdge.RevealNativeTaskbarAtEdge(taskbar,screen,mouse);
+        edgeTaskbar=taskbar;edgeForeground=foreground;
         UpdateBar(large,coversTop,fullscreen!=IntPtr.Zero,mouse,screen);
         UpdateBottomContrast(lastApplication);
         // An app can enforce its own bounds or run at a higher integrity level.
@@ -1084,7 +1093,8 @@ internal sealed partial class Dock : Window {
             }
         }
         if(DateTime.UtcNow>=keepDockUntil&&!enteringFullscreen&&!enteringOverlap&&!dockHidden&&(IsMouseOver||hoverPreview!=null&&hoverPreview.Open||
-            autoHideDock&&(restingShelf.Contains(mouse)||GetAncestor(WindowFromPoint(mouse),2)==new WindowInteropHelper(this).Handle)))
+            autoHideDock&&(restingShelf.Contains(mouse)||PointerOnNativeTaskbar(mouse,screen,restingShelf)||
+                GetAncestor(WindowFromPoint(mouse),2)==new WindowInteropHelper(this).Handle)))
             keepDockUntil=DateTime.UtcNow.AddMilliseconds(220);
         bool statusBusy=status!=null&&(status.IsEmbedded?status.PanelOpen:status.UsingNativeTray);
         bool hide=(status!=null&&status.Keyboard!=null&&status.Keyboard.Visible)||autoHideDock && pressedTile==null && overview==null && launcher==null && !statusBusy && !menuOpen && !(ContextMenu!=null&&ContextMenu.IsOpen) && DateTime.UtcNow>=keepDockUntil;
