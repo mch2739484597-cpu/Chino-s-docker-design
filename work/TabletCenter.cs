@@ -92,6 +92,7 @@ internal sealed class TabletCenter : Window, ITabletQuickControls {
         WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;AllowsTransparency=!controls;Background=Brushes.Transparent;ShowInTaskbar=false;
         Left=0;Top=0;Width=SystemParameters.PrimaryScreenWidth;Height=SystemParameters.PrimaryScreenHeight;
         Foreground=Brushes.White;Resources["PanelInk"]=Brushes.White;
+        GlassScroll.Apply(Resources,false);
         Resources["PanelHover"]=new SolidColorBrush(Color.FromArgb(65,255,255,255));
         canvas.UseLayoutRounding=true;canvas.Background=new SolidColorBrush(Color.FromRgb(28,37,55));Content=canvas;
         bool backdropPress=false;
@@ -110,7 +111,7 @@ internal sealed class TabletCenter : Window, ITabletQuickControls {
             head.Children.Add(date);head.Children.Add(clock);
             var title=new DockPanel{Margin=new Thickness(8,10,8,6)};clear=TabletDesktop.Button("清除记录",()=>{if(messages!=null)messages.ClearHistory();UpdateNotices();});
             DockPanel.SetDock(clear,System.Windows.Controls.Dock.Right);title.Children.Add(clear);title.Children.Add(Text("通知中心",24));head.Children.Add(title);
-            var notifications=new ScrollViewer{Content=cards,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,
+            var notifications=new ScrollViewer{Content=cards,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,PanningMode=PanningMode.VerticalOnly,CanContentScroll=false};
             notifications.ScrollChanged+=(sender,args)=>{
                 if(!DockSettings.AnimationsEnabled)return;
@@ -165,7 +166,7 @@ internal sealed class TabletCenter : Window, ITabletQuickControls {
     void BuildControls(){
         double width=Math.Min(452,Width-36);
         var layout=new StackPanel{Width=width,HorizontalAlignment=HorizontalAlignment.Right};
-        var viewport=new ScrollViewer{Content=layout,Width=width+12,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,PanningMode=PanningMode.VerticalOnly,
+        var viewport=new ScrollViewer{Content=layout,Width=width+12,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,PanningMode=PanningMode.VerticalOnly,
             HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(8,Math.Min(48,Height*.04),Math.Max(12,Width*.045),54)};
         sheet=viewport;canvas.Children.Add(viewport);
         var quick=new QuickControls(this);

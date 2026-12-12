@@ -14,8 +14,6 @@ using Windows.Media.Ocr;
 // Weixin 4 can expose just a Qt drawing surface. Read the displayed unread
 // summaries only, without opening a conversation or storing a screenshot.
 internal static class WeChatVisualPreview {
-    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window,IntPtr dc,uint flags);
-    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out Desktop.Rect rect);
     static string Class(IntPtr h){
         var s=new StringBuilder(96);Desktop.GetClassName(h,s,s.Capacity);return s.ToString();
@@ -34,89 +32,99 @@ internal static class WeChatVisualPreview {
         available=false;
         var result=new List<ChatActivation.Preview>();
         Desktop.Rect rect;
-        if((!ClientWindow(h)&&!TraySurface(h))||IsHungAppWindow(h)||!WindowFrame.Allowed(h)||!GetClientRect(h,out rect))return result;
+        if((!ClientWindow(h)&&!TraySurface(h))||Desktop.IsHungAppWindow(h)||!WindowFrame.Allowed(h)||!GetClientRect(h,out rect))return result;
         double scale=Desktop.WindowDpi(h)/96.0;
         int width=Math.Min(rect.Right,(int)(500*scale)),height=Math.Min(rect.Bottom,(int)(900*scale));
         if(width<240*scale||height<160*scale)return result;
         using(var bitmap=new Bitmap(width,height,PixelFormat.Format32bppRgb)){
             using(var graphics=Graphics.FromImage(bitmap)){
                 var dc=graphics.GetHdc();
-                try{if(!PrintWindow(h,dc,3))return result;}finally{graphics.ReleaseHdc(dc);}
+                try{if(!Desktop.PrintWindow(h,dc,3))return result;}finally{graphics.ReleaseHdc(dc);}
             }
             if(!WindowFrame.Allowed(h))return result;
             var data=bitmap.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
-            var pixels=new byte[data.Stride*height];
-            try{Marshal.Copy(data.Scan0,pixels,0,pixels.Length);}finally{bitmap.UnlockBits(data);}
-            int stride=width*4,edge=0,top=(int)(58*scale);
-            // The chat list ends at a continuous vertical divider. If the layout
-            // cannot be identified, never sample the open conversation alongside it.
-            for(int x=(int)(178*scale);x<width-1;x++){
-                int different=0,total=0;
-                for(int y=top;y<height;y+=4){
-                    int i=y*stride+4*x;
-                    if(pixels[i]!=pixels[i-4]||pixels[i+1]!=pixels[i-3]||pixels[i+2]!=pixels[i-2])different++;
-                    total++;
-                }
-                if(different>total*.88){edge=x;break;}
+            try{ReadRows(data,scale,result,out available);}finally{bitmap.UnlockBits(data);}
+        }
+        return result;
+    }
+    // Find a continuous divider before inspecting badges. Ignore the unused
+    // alpha byte and stop as soon as a column cannot reach 88% contrast.
+    static int ListEdge(BitmapData data,int top,double scale){
+        int samples=(data.Height-top+3)/4,required=(int)(samples*.88)+1;
+        for(int x=(int)(178*scale);x<data.Width-1;x++){
+            int different=0,same=0;
+            for(int y=top;y<data.Height;y+=4){
+                int i=y*data.Stride+4*x;
+                if(((Marshal.ReadInt32(data.Scan0,i)^Marshal.ReadInt32(data.Scan0,i-4))&0xffffff)!=0){
+                    if(++different>=required)return x;
+                }else if(++same>samples-required)break;
             }
-            if(edge==0)return result;
-            // The language model is only needed if a complete unread row was found.
-            var engine=new Lazy<OcrEngine>(()=>OcrEngine.TryCreateFromLanguage(new Language("zh-Hans"))??OcrEngine.TryCreateFromUserProfileLanguages());
-            available=true;
-            int left=(int)(110*scale),right=edge-(int)(6*scale);
-            for(int y=top;y<height&&result.Count<12;y++){
-                if(!BadgeLine(pixels,stride,y,scale))continue;
-                // Require a badge-sized run. An isolated red pixel in an avatar is not an unread badge.
-                int start=y;
-                while(y+1<height&&BadgeLine(pixels,stride,y+1,scale))y++;
-                if(y-start<3*scale||y-start>18*scale)continue;
-                int center=(y+start)/2,cutTop=Math.Max(0,center-(int)(8*scale)),cutBottom=Math.Min(height,center+(int)(44*scale));
-                if(right-left<55*scale||cutBottom-cutTop<32*scale)continue;
-                int rw=right-left,rh=cutBottom-cutTop;
-                const int pad=8;
-                int ow=rw*2+pad*2,oh=rh*2+pad*2;
-                var bytes=new byte[ow*oh*4];
-                // Larger glyphs with a margin also work at 100% Windows scaling.
-                for(int y2=0;y2<oh;y2++){
-                    int srcY=cutTop+Math.Max(0,Math.Min(rh-1,(y2-pad)/2));
-                    for(int x2=0;x2<ow;x2++){
-                        int src=srcY*stride+(left+Math.Max(0,Math.Min(rw-1,(x2-pad)/2)))*4;
-                        int dst=(y2*ow+x2)*4;
-                        bytes[dst]=pixels[src];bytes[dst+1]=pixels[src+1];bytes[dst+2]=pixels[src+2];bytes[dst+3]=255;
-                    }
+        }
+        return 0;
+    }
+    static void ReadRows(BitmapData data,double scale,List<ChatActivation.Preview> result,out bool available){
+        int top=(int)(58*scale),edge=ListEdge(data,top,scale);
+        available=edge>0;
+        if(!available)return;
+        int stride=data.Width*4,height=data.Height;
+        // The language model is only needed if a complete unread row was found.
+        var engine=new Lazy<OcrEngine>(()=>OcrEngine.TryCreateFromLanguage(new Language("zh-Hans"))??OcrEngine.TryCreateFromUserProfileLanguages());
+        int left=(int)(110*scale),right=edge-(int)(6*scale);
+        for(int y=top;y<height&&result.Count<12;y++){
+            if(!BadgeLine(data,y,scale))continue;
+            // Require a badge-sized run. An isolated red pixel in an avatar is not an unread badge.
+            int start=y;
+            while(y+1<height&&BadgeLine(data,y+1,scale))y++;
+            if(y-start<3*scale||y-start>18*scale)continue;
+            int center=(y+start)/2,cutTop=Math.Max(0,center-(int)(8*scale)),cutBottom=Math.Min(height,center+(int)(44*scale));
+            if(right-left<55*scale||cutBottom-cutTop<32*scale)continue;
+            // Only copy rows containing a complete badge. Include its top even at fractional DPI.
+            int origin=Math.Min(start,cutTop);
+            var pixels=Rgb32.Rows(data,origin,cutBottom-origin);
+            cutTop-=origin;cutBottom-=origin;
+            int rw=right-left,rh=cutBottom-cutTop;
+            const int pad=8;
+            int ow=rw*2+pad*2,oh=rh*2+pad*2;
+            var bytes=new byte[ow*oh*4];
+            // Larger glyphs with a margin also work at 100% Windows scaling.
+            for(int y2=0;y2<oh;y2++){
+                int srcY=cutTop+Math.Max(0,Math.Min(rh-1,(y2-pad)/2));
+                for(int x2=0;x2<ow;x2++){
+                    int src=srcY*stride+(left+Math.Max(0,Math.Min(rw-1,(x2-pad)/2)))*4;
+                    int dst=(y2*ow+x2)*4;
+                    bytes[dst]=pixels[src];bytes[dst+1]=pixels[src+1];bytes[dst+2]=pixels[src+2];bytes[dst+3]=255;
                 }
-                using(var writer=new DataWriter()){
-                    writer.WriteBytes(bytes);
-                    using(var sw=SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat.Bgra8,ow,oh,BitmapAlphaMode.Ignore)){
-                        OcrResult ocr=null;
-                        try{if(engine.Value!=null)ocr=Desktop.Result<OcrResult>(engine.Value.RecognizeAsync(sw)).GetAwaiter().GetResult();}catch(Exception){}
-                        var title=new List<string>();var body=new List<string>();bool current=false;
-                        int split=RowSplit(pixels,stride,left,cutTop,right-(int)(48*scale),cutBottom,scale);
-                        if(ocr!=null)foreach(var line in ocr.Lines){
-                            if(line.Words.Count==0)continue;
-                            double mid=line.Words.Average(v=>v.BoundingRect.Y+v.BoundingRect.Height*.5);
-                            string value=line.Text.Trim();
-                            if(mid<pad+2*(split-cutTop)){
-                                string stamp=value.Replace(" ","").Replace('：',':');
-                                current|=stamp.EndsWith(DateTime.Now.ToString("HH:mm"),StringComparison.Ordinal);
-                                value=Regex.Replace(value,@"\s*(?:\d{1,2}\s*[:：]\s*\d{2}|昨天|星期[一二三四五六日天]|\d{1,2}/\d{1,2})\s*$","").Trim();
-                                if(value.Length>0)title.Add(value);
-                            }else body.Add(value);
-                        }
-                        {
-                            // Preserve the actual glyphs. OCR supplies an accessibility label,
-                            // never the visible spelling of the sender or the message.
-                            var sender=Glyphs(pixels,stride,left,cutTop,right-(int)(48*scale),split,scale);
-                            var message=Glyphs(pixels,stride,left,split,right,cutBottom,scale);
-                            if(sender!=null&&message!=null)
-                                result.Add(new ChatActivation.Preview{Sender=title.Count>0?Join(title):"联系人",Body=body.Count>0?Join(body):"消息预览",
-                                    NumberedBadge=Numbered(pixels,stride,start,y,scale),VisualKey=Signature(sender)+Signature(message),SenderGlyphs=sender,BodyGlyphs=message,ThisMinute=current});
-                        }
+            }
+            using(var writer=new DataWriter()){
+                writer.WriteBytes(bytes);
+                using(var sw=SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat.Bgra8,ow,oh,BitmapAlphaMode.Ignore)){
+                    OcrResult ocr=null;
+                    try{if(engine.Value!=null)ocr=Desktop.Result<OcrResult>(engine.Value.RecognizeAsync(sw)).GetAwaiter().GetResult();}catch(Exception){}
+                    var title=new List<string>();var body=new List<string>();bool current=false;
+                    int split=RowSplit(pixels,stride,left,cutTop,right-(int)(48*scale),cutBottom,scale);
+                    if(ocr!=null)foreach(var line in ocr.Lines){
+                        if(line.Words.Count==0)continue;
+                        double mid=line.Words.Average(v=>v.BoundingRect.Y+v.BoundingRect.Height*.5);
+                        string value=line.Text.Trim();
+                        if(mid<pad+2*(split-cutTop)){
+                            string stamp=value.Replace(" ","").Replace('：',':');
+                            current|=stamp.EndsWith(DateTime.Now.ToString("HH:mm"),StringComparison.Ordinal);
+                            value=Regex.Replace(value,@"\s*(?:\d{1,2}\s*[:：]\s*\d{2}|昨天|星期[一二三四五六日天]|\d{1,2}/\d{1,2})\s*$","").Trim();
+                            if(value.Length>0)title.Add(value);
+                        }else body.Add(value);
+                    }
+                    {
+                        // Preserve the actual glyphs. OCR supplies an accessibility label,
+                        // never the visible spelling of the sender or the message.
+                        var sender=Glyphs(pixels,stride,left,cutTop,right-(int)(48*scale),split,scale);
+                        var message=Glyphs(pixels,stride,left,split,right,cutBottom,scale);
+                        if(sender!=null&&message!=null)
+                            result.Add(new ChatActivation.Preview{Sender=title.Count>0?Join(title):"联系人",Body=body.Count>0?Join(body):"消息预览",
+                                NumberedBadge=Numbered(pixels,stride,start-origin,y-origin,scale),VisualKey=Signature(sender)+Signature(message),SenderGlyphs=sender,BodyGlyphs=message,ThisMinute=current});
                     }
                 }
             }
         }
-        return result;
     }
     static string Join(List<string> parts){
         return Regex.Replace(String.Join(" ",parts),@"(?<=[\u3000-\u9fff])\s+(?=[\u3000-\u9fff])","");
@@ -182,11 +190,11 @@ internal static class WeChatVisualPreview {
         }
         return lines>=2;
     }
-    static bool BadgeLine(byte[] p,int stride,int y,double scale){
+    static bool BadgeLine(BitmapData data,int y,double scale){
         int hits=0;
         for(int x=(int)(99*scale);x<(int)(111*scale);x++){
-            int i=y*stride+4*x;
-            if(Math.Abs(p[i+2]-248)<=14&&Math.Abs(p[i+1]-83)<=13&&Math.Abs(p[i]-82)<=13)hits++;
+            int pixel=Marshal.ReadInt32(data.Scan0,y*data.Stride+4*x);
+            if(Math.Abs(((pixel>>16)&255)-248)<=14&&Math.Abs(((pixel>>8)&255)-83)<=13&&Math.Abs((pixel&255)-82)<=13)hits++;
         }
         return hits>=3*scale;
     }

@@ -167,6 +167,17 @@ internal sealed class LaunchTransition : IDisposable {
         if(SetLayeredWindowAttributes(w,0,1,2)){held=w;return true;}
         Recover(w,ownPid);return false;
     }
+    internal static bool IsCloudMusicConsole(IntPtr w,int pid,string expected=null){
+        // BetterNCM's console can share the player's PID. Ignore only that
+        // class/process pair, since a terminal can itself be a pinned app.
+        var cls=new System.Text.StringBuilder(32);
+        if(Desktop.GetClassName(w,cls,cls.Capacity)==0||cls.ToString()!="ConsoleWindowClass")return false;
+        // During creation the system may report conhost as owner before it
+        // associates the console with cloudmusic. Only use the expected
+        // executable in the context of a specific launch.
+        return String.Equals(System.IO.Path.GetFileName(expected),"cloudmusic.exe",StringComparison.OrdinalIgnoreCase)||
+            String.Equals(System.IO.Path.GetFileName(WindowIdentity.Executable(w,pid)),"cloudmusic.exe",StringComparison.OrdinalIgnoreCase);
+    }
     internal static bool HiddenMain(IntPtr w,string executable){
         // Single-instance tray applications can show an existing form before their
         // second process returns from ShellExecute. Stage only an identifiable main window.
@@ -177,7 +188,7 @@ internal sealed class LaunchTransition : IDisposable {
         if(!Desktop.GetWindowRect(w,out r)||r.Right-r.Left<80||r.Bottom-r.Top<48||
            Desktop.DwmGetWindowAttribute(w,14,out cloak,4)==0&&cloak!=0||
            Desktop.GetWindowThreadProcessId(w,out pid)==0||pid==ownPid)return false;
-        return String.Equals(executable,WindowIdentity.Executable(w,pid),StringComparison.OrdinalIgnoreCase);
+        return String.Equals(executable,WindowIdentity.Executable(w,pid),StringComparison.OrdinalIgnoreCase)&&!IsCloudMusicConsole(w,pid);
     }
     internal void PrepareHidden(IntPtr w){
         if(!Desktop.IsWindowVisible(w))Inspect(w,true);
@@ -188,18 +199,20 @@ internal sealed class LaunchTransition : IDisposable {
         if(closed||found.Task.IsCompleted)return;
         lock(gate){
             if(closed||found.Task.IsCompleted||w==IntPtr.Zero)return;
+            int pid;
             if(previouslyVisible.Contains(w)){
-                if(!creating&&Desktop.GetForegroundWindow()==w&&matches(w))found.TrySetResult(w);
+                if(!creating&&Desktop.GetForegroundWindow()==w&&matches(w)&&
+                   Desktop.GetWindowThreadProcessId(w,out pid)!=0&&!IsCloudMusicConsole(w,pid))found.TrySetResult(w);
                 return;
             }
-            int pid;if(Desktop.GetWindowThreadProcessId(w,out pid)==0||pid==ownPid)return;
+            if(Desktop.GetWindowThreadProcessId(w,out pid)==0||pid==ownPid)return;
             if((Desktop.GetWindowLong(w,-16)&0x40000000)!=0||!creating&&!Desktop.IsWindowVisible(w))return;
             int style=Desktop.GetWindowLong(w,-20),cloak;
             if((style&(0x80|0x08000000))!=0||Desktop.GetWindow(w,4)!=IntPtr.Zero&&(style&0x40000)==0)return;
             bool shellCloaked=Desktop.DwmGetWindowAttribute(w,14,out cloak,4)==0&&cloak!=0&&GetProp(w,Owner+"Cloak")==IntPtr.Zero;
             var r=WindowFrame.DisplayBounds(w);
             bool initializing=creating&&(Desktop.GetWindowLong(w,-16)&0x20000)!=0;
-            if((r.Width<80||r.Height<48)&&!initializing||!matches(w))return;
+            if((r.Width<80||r.Height<48)&&!initializing||!matches(w)||IsCloudMusicConsole(w,pid))return;
             if(mayStage&&held!=w){
                 // Keep the first candidate covered while other hidden helper HWNDs initialize.
                 if(held==IntPtr.Zero||(!creating&&Desktop.IsWindowVisible(w))){Release();Hold(w);}
@@ -225,7 +238,7 @@ internal sealed class LaunchTransition : IDisposable {
         return await found.Task;
     }
     TransitionSurface backdrop;
-    Rectangle backdropBounds;
+    Rectangle backdropBounds,backdropCoverage;
     IntPtr dockWindow;
     internal async void CoverLaunch(IntPtr expected,Rectangle prior,IntPtr dock){
         if(closed)return;
@@ -241,7 +254,7 @@ internal sealed class LaunchTransition : IDisposable {
                 if(display.Bounds.IntersectsWith(r))bounds=Rectangle.Union(bounds,display.Bounds);
             waitingArea=Rectangle.Intersect(bounds,r);
         }
-        backdropBounds=bounds;
+        backdropBounds=backdropCoverage=bounds;
         dockWindow=dock;
         try{backdrop=TransitionSurface.CaptureBehindDock(bounds,dock);}
         catch(ExternalException){return;}
@@ -251,6 +264,9 @@ internal sealed class LaunchTransition : IDisposable {
         if(backdrop!=initial||usingBackdrop)return;
         if(waitingArea.HasValue){
             var pending=waitingArea.Value;
+            // The snapshot still spans the screen, but only its clipped
+            // portion can hide a slow client during its first layout.
+            backdropCoverage=pending;
             pending.Offset(-bounds.Left,-bounds.Top);
             using(var region=new Region(pending))initial.Clip(region);
             await Task.Delay(3350);
@@ -260,8 +276,8 @@ internal sealed class LaunchTransition : IDisposable {
     bool usingBackdrop;
     bool Covered(IntPtr w){
         if(backdrop==null||previouslyVisible.Contains(w)||!WindowFrame.Allowed(w))return false;
-        var r=WindowFrame.DisplayBounds(w);
-        return r.Width>0&&r.Height>0&&backdropBounds.Contains(Rectangle.Intersect(r,System.Windows.Forms.SystemInformation.VirtualScreen));
+        var visible=Rectangle.Intersect(WindowFrame.DisplayBounds(w),System.Windows.Forms.SystemInformation.VirtualScreen);
+        return visible.Width>0&&visible.Height>0&&backdropCoverage.Contains(visible);
     }
     void DropBackdrop(){
         if(backdrop!=null){backdrop.Dispose();backdrop=null;}
@@ -301,10 +317,16 @@ internal sealed class LaunchTransition : IDisposable {
         }
         if(closed||!current())return;
 
-        if((frame==null||!MinimizeEffect.Ready)&&usingBackdrop&&Covered(w)&&!IsHungAppWindow(w)){
+        // First layout can also resize the window while PrintWindow is busy.
+        // Never replay an expansion over an already visible client.
+        if(usingBackdrop&&!Covered(w)){Release();DropBackdrop();activate();return;}
+        if((frame==null||!MinimizeEffect.Ready)&&usingBackdrop&&!IsHungAppWindow(w)){
             // Some GPU clients do not implement PrintWindow. DWM can still animate their live surface.
-            await ExpandThumbnail(w,current);
+            await ExpandThumbnail(w,backdrop,backdropBounds,origin,()=>!closed&&current()&&Covered(w),Release);
             if(closed||!current())return;
+            // Warm-up may have finished during live playback. This window has
+            // already expanded once; never replay it using the cached texture.
+            Release();DropBackdrop();activate();return;
         }
         if(frame==null||!MinimizeEffect.Ready||(!usingBackdrop&&requireUnshown&&!StillMasked(w))){Release();DropBackdrop();activate();return;}
         if(usingBackdrop){
@@ -319,47 +341,41 @@ internal sealed class LaunchTransition : IDisposable {
         })));
         if((held!=IntPtr.Zero||backdrop!=null)&&!closed&&current()){Release();DropBackdrop();activate();}
     }
-    async Task ExpandThumbnail(IntPtr w,Func<bool> current){
-        var target=WindowFrame.DisplayBounds(w);
+    // Returns whether the compositor accepted a frame. Only a source that
+    // never started may be retried, even if a later draw is interrupted.
+    internal static async Task<bool> ExpandThumbnail(IntPtr w,TransitionSurface backdrop,Rectangle backdropBounds,Point origin,
+        Func<bool> current,Action releaseSource=null,Action started=null,bool allowReveal=false){
+        var placement=WindowFrame.DisplayBounds(w);
+        if(placement.Width<=0||placement.Height<=0||!current())return false;
+        var target=placement;
         target.Offset(-backdropBounds.Left,-backdropBounds.Top);
         var icon=new Point(origin.X-backdropBounds.Left,origin.Y-backdropBounds.Top);
         var clip=Rectangle.Union(target,new Rectangle(icon,new Size(1,1)));
         clip.Inflate(20,20);
-        using(var region=new Region(clip))backdrop.Clip(region);
-        Release();
-        var strips=new List<WindowPreview>();
-        try{
-            // DWM clients that do not support bitmap capture use the same
-            // 360 ms bend and vertical travel as Genie.hlsl, sampled in bands.
-            int count=Math.Min(48,Math.Max(1,target.Height/8));
-            for(int i=0;i<count;i++){
-                var strip=new WindowPreview(backdrop.Handle,w);
-                strips.Add(strip);
-                if(strip.Size.Width<=0||strip.Size.Height<count)return;
-            }
-            var source=strips[0].Size;
-            var clock=Stopwatch.StartNew();
-            while(!closed&&current()&&Covered(w)){
-                double phase=1-Math.Min(1,clock.Elapsed.TotalMilliseconds/360);
-                double top=target.Top+(icon.Y-1-target.Top)*Smooth((phase-.09)/.91);
-                double bottom=target.Bottom+(icon.Y+1-target.Bottom)*Smooth(phase/.82);
-                byte alpha=(byte)Math.Round(255*(1-Smooth((phase-.94)/.06)));
-                for(int i=0;i<count;i++){
-                    double row=(i+.5)/count,offset=.29*(1-row);
-                    double bend=Smooth((phase-offset)/(.92-offset));
-                    int left=(int)Math.Round(target.Left+(icon.X-3-target.Left)*bend);
-                    int right=(int)Math.Round(target.Right+(icon.X+3-target.Right)*bend);
-                    int y=(int)Math.Round(top+(bottom-top)*i/count);
-                    int end=(int)Math.Round(top+(bottom-top)*(i+1)/count);
-                    var src=Rectangle.FromLTRB(0,source.Height*i/count,source.Width,source.Height*(i+1)/count);
-                    if(!strips[i].Draw(Rectangle.FromLTRB(left,y,right,end),src,alpha))return;
+        if(started==null)using(var region=new Region(clip))backdrop.Clip(region);
+        if(releaseSource!=null)releaseSource();
+        // Keep a single complete, proportional surface. Sliced DWM rectangles
+        // would be presented separately at slightly different scales.
+        using(var preview=new WindowPreview(backdrop.Handle,w)){
+            bool live=preview.Size.Width>0&&preview.Size.Height>0;
+            if(!live&&!allowReveal)return false;
+            bool submitted=false;
+            bool finished=await ThumbnailMotion.Play(target,icon,current,(bounds,alpha)=>{
+                if(!submitted&&started!=null&&WindowFrame.DisplayBounds(w)!=placement)return false;
+                if(live)live=preview.Draw(bounds,null,alpha);
+                if(!live&&(started==null||(!submitted&&!allowReveal)))return false;
+                if(!submitted&&started!=null){
+                    using(var region=new Region(clip))backdrop.Clip(region);
+                    started();
                 }
-                if(phase==0){TransitionSurface.DwmFlush();return;}
-                await Task.Delay(12);
-            }
-        }finally{foreach(var strip in strips)strip.Dispose();}
+                if(!live)backdrop.Reveal(clip,target,bounds);
+                submitted=true;
+                return true;
+            });
+            if(finished)TransitionSurface.DwmFlush();
+            return submitted;
+        }
     }
-    static double Smooth(double t){t=Math.Max(0,Math.Min(1,t));return t*t*(3-2*t);}
     void Release(){lock(gate){if(held!=IntPtr.Zero){Recover(held,ownPid);held=IntPtr.Zero;}}}
     public void Dispose(){
         if(closed)return;closed=true;PostThreadMessage(listenerThread,0x12,IntPtr.Zero,IntPtr.Zero);found.TrySetResult(IntPtr.Zero);

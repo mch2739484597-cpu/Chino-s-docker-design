@@ -31,6 +31,7 @@ internal static class Wireless {
     [DllImport("wlanapi.dll")]static extern uint WlanGetAvailableNetworkList(IntPtr client,ref Guid id,uint flags,IntPtr reserved,out IntPtr list);
     [DllImport("wlanapi.dll")]static extern uint WlanGetProfileList(IntPtr client,ref Guid id,IntPtr reserved,out IntPtr list);
     [DllImport("wlanapi.dll")]static extern uint WlanConnect(IntPtr client,ref Guid id,ref Connection connection,IntPtr reserved);
+    [DllImport("wlanapi.dll")]static extern uint WlanDisconnect(IntPtr client,ref Guid id,IntPtr reserved);
     [DllImport("wlanapi.dll")]static extern void WlanFreeMemory(IntPtr p);
     static IntPtr Open(){IntPtr h;uint version;Check(WlanOpenHandle(2,IntPtr.Zero,out version,out h));return h;}
     static void Check(uint error){if(error!=0)throw new Win32Exception((int)error);}
@@ -40,7 +41,7 @@ internal static class Wireless {
             for(int i=0;i<n;i++)result.Add((T)Marshal.PtrToStructure(IntPtr.Add(p,8+i*size),typeof(T)));
         }finally{WlanFreeMemory(p);}return result;
     }
-    internal sealed class Choice{public Guid Adapter;public string Name,Profile;public bool Connected,KnownOnly;public uint Signal;}
+    internal sealed class Choice{public Guid Adapter;public string Name,Profile;public bool Connected,KnownOnly;public uint Signal;public bool? Secure;}
     internal sealed class Status{
         internal bool? Enabled;
         internal Guid Adapter;
@@ -110,7 +111,7 @@ internal static class Wireless {
                 if(error==0){
                     foreach(var n in Rows<Network>(list)){
                         if(n.Length==0||n.Length>32)continue;
-                        result.Add(new Choice{Adapter=id,Name=Encoding.UTF8.GetString(n.Ssid,0,(int)n.Length),Profile=n.Profile,Connected=(n.Flags&1)!=0,Signal=n.Signal});
+                        result.Add(new Choice{Adapter=id,Name=Encoding.UTF8.GetString(n.Ssid,0,(int)n.Length),Profile=n.Profile,Connected=(n.Flags&1)!=0,Signal=n.Signal,Secure=n.Secure!=0});
                     }
                 }else{
                     uint profileError=WlanGetProfileList(client,ref id,IntPtr.Zero,out list);
@@ -136,5 +137,14 @@ internal static class Wireless {
             var p=new Connection{Mode=0,Profile=choice.Profile,Type=3};
             var id=choice.Adapter;Check(WlanConnect(client,ref id,ref p,IntPtr.Zero));
         }finally{WlanCloseHandle(client,IntPtr.Zero);}
+    }
+    internal static void Disconnect(Choice choice){
+        // Disconnect acts on an adapter. Recheck the selected network first in
+        // case Windows roamed while the user was looking at the previous list.
+        if(!choice.Connected||choice.Adapter==Guid.Empty||!Choices().Any(n=>n.Connected&&
+            n.Adapter==choice.Adapter&&n.Name==choice.Name))throw new InvalidOperationException();
+        var id=choice.Adapter;var client=Open();
+        try{Check(WlanDisconnect(client,ref id,IntPtr.Zero));}
+        finally{WlanCloseHandle(client,IntPtr.Zero);}
     }
 }

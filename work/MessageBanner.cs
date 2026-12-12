@@ -72,6 +72,7 @@ internal sealed class MessageBanners : IDisposable {
     bool listenerSubscribed,notificationPending;
     Window visible;
     Island island;
+    internal Island ActivityTarget;
     int presentation;
     Message showing;
     bool locked;
@@ -86,15 +87,13 @@ internal sealed class MessageBanners : IDisposable {
         anchor.Dispatcher.BeginInvoke(new Action(()=>{
             if(disposed)return;
             sessionRevision++;toneBaseline=null;observedRows.Clear();rowOrder.Clear();previousPollKeys=null;locked=e.Reason==Microsoft.Win32.SessionSwitchReason.SessionLock;
-            if(locked){ClearHistory();queue.Clear();nativeCards.Clear();recentNative.Clear();recentChats.Clear();pendingRecords.Clear();Dismiss();}
+            if(locked){if(ActivityTarget!=null)ActivityTarget.ForgetLive();ClearHistory();queue.Clear();nativeCards.Clear();recentNative.Clear();recentChats.Clear();pendingRecords.Clear();Dismiss();}
             else{if(showDetails)PrimeWeChat();Read();ShowNext();}
         }));
     }
     [DllImport("user32.dll",EntryPoint="SetWindowLongW")]static extern int SetWindowLong(IntPtr h,int index,int value);
-    [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr window,uint flags);
     delegate void Shown(IntPtr hook,uint evt,IntPtr hwnd,int obj,int child,uint thread,uint time);
     [DllImport("user32.dll")]static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr module,Shown callback,uint pid,uint thread,uint flags);
-    [DllImport("user32.dll")]static extern bool UnhookWinEvent(IntPtr hook);
     readonly Shown onShow;
     readonly IntPtr showHook,nameHook,locationHook,destroyHook;
     readonly Dictionary<IntPtr,uint> shellChecks=new Dictionary<IntPtr,uint>();
@@ -117,7 +116,7 @@ internal sealed class MessageBanners : IDisposable {
                 placement.Forget(h,evt==0x8003);recentNative.RemoveAll(n=>n.Handle==h);shellChecks.Remove(h);return;
             }
             if(evt==0x800C&&(child!=0||(Desktop.GetWindowLong(h,-16)&0x40000000)!=0)){
-                var root=GetAncestor(h,2);
+                var root=Desktop.GetAncestor(h,2);
                 if(placement.Tracks(root))Popup(root);
                 return;
             }
@@ -132,7 +131,7 @@ internal sealed class MessageBanners : IDisposable {
                 if(!shell&&!NotificationPlacement.PopupStyle(h))return;
                 if(shellChecks.Count>=32)shellChecks.Clear();
                 shellChecks[h]=time;
-                string proc=ProcessName(h);
+                string proc=WindowIdentity.ProcessName(h);
                 if(shell&&NotificationPlacement.SystemHost(proc)||Client(proc)!=null)Popup(h);
             }else if(evt==0x800C){
 
@@ -288,7 +287,7 @@ internal sealed class MessageBanners : IDisposable {
     }
 
     void PrivateCard(IntPtr h){
-        string process=ProcessName(h);
+        string process=WindowIdentity.ProcessName(h);
         if(process==null)return;
         if(NotificationPlacement.SystemHost(process)){PrivateSystemCard(h);return;}
         var app=Client(process)??process;
@@ -322,6 +321,7 @@ internal sealed class MessageBanners : IDisposable {
     DateTime lastSystemRecord;
     internal void SetDetails(bool value){
         if(showDetails==value)return;
+        if(!value&&ActivityTarget!=null)ActivityTarget.ForgetLive();
         ClearHistory();showDetails=value;sessionRevision++;toneBaseline=null;observedRows.Clear();rowOrder.Clear();previousPollKeys=null;recentChats.Clear();recentNative.Clear();nativeCards.Clear();pendingRecords.Clear();
         queue.Clear();Dismiss();
         placement.SetPrivate(!value);if(value)PrimeWeChat();
@@ -351,13 +351,6 @@ internal sealed class MessageBanners : IDisposable {
             case "qqnt":case "腾讯qq":case "qq":return "QQ";
         }return null;
     }
-    static string ProcessName(IntPtr h){
-        int pid;Desktop.GetWindowThreadProcessId(h,out pid);
-        if(pid<=0)return null;
-        var path=WindowIdentity.Executable(IntPtr.Zero,pid);
-        if(path!=null)return System.IO.Path.GetFileNameWithoutExtension(path);
-        try{using(var p=Process.GetProcessById(pid))return p.ProcessName;}catch(ArgumentException){return null;}catch(InvalidOperationException){return null;}
-    }
     static bool Matches(string[] labels,Message msg){
         return !msg.Generic&&labels.Contains(msg.Title)&&
             (String.IsNullOrEmpty(msg.Body)||labels.Contains(msg.Body)||String.Join(" ",labels).Contains(msg.Body));
@@ -380,9 +373,9 @@ internal sealed class MessageBanners : IDisposable {
         if(disposed||locked||!Desktop.IsWindowVisible(h)||inspecting.ContainsKey(h))return;
         var token=new object();inspecting[h]=token;
         Func<bool> current=()=>{object value;return inspecting.TryGetValue(h,out value)&&value==token;};
-        bool provisional=false;
         try{
-            string process=ProcessName(h),app=Client(process);
+            string process=WindowIdentity.ProcessName(h),app=Client(process);
+            if(PointerOverlayRefresh.Overlay(h,process))return;
             if(app!=null&&ChatActivation.CallSurface(h))return;
             bool system=NotificationPlacement.SystemHost(process),known=NotificationPlacement.Known(h,process);
             if(app=="微信"&&WeChatVisualPreview.TraySurface(h)){
@@ -393,11 +386,12 @@ internal sealed class MessageBanners : IDisposable {
             int revision=sessionRevision;
             bool inspectFirst=showDetails&&app==null&&(island!=null||system);
             bool moved=known&&!inspectFirst&&placement.Track(h,app!=null);
-            if(showDetails&&known&&system)provisional=moved=placement.Track(h,true);
+            // Inspect a system toast before moving it. G HUB may use this
+            // surface for pointer DPI and keyboard state announcements.
             if(moved&&!showDetails)return;
             if(!known&&!system&&app==null&&(!NotificationPlacement.PopupStyle(h)||!NotificationPlacement.NearCorner(h)))return;
             if(!known&&!system&&app==null)await Task.Delay(130);
-            if(!current()||disposed||locked||!Interactive()||!Desktop.IsWindowVisible(h)||ProcessName(h)!=process)return;
+            if(!current()||disposed||locked||!Interactive()||!Desktop.IsWindowVisible(h)||WindowIdentity.ProcessName(h)!=process)return;
             if(known&&!moved&&!inspectFirst)moved=placement.Track(h,app!=null);
             if(!known&&!placement.Tracks(h)&&!NotificationPlacement.NearCorner(h)&&app==null)return;
             bool chatCard=app!=null&&placement.ChatCardBounds(h);
@@ -446,16 +440,17 @@ internal sealed class MessageBanners : IDisposable {
             var labels=await Task.Run(inspect);
             if((chatCard&&!known&&!card)||(system&&labels.Length<2)){
                 await Task.Delay(120);
-                if(disposed||locked||!Desktop.IsWindowVisible(h)||ProcessName(h)!=process||ChatActivation.CallSurface(h))return;
+                if(disposed||locked||!Desktop.IsWindowVisible(h)||WindowIdentity.ProcessName(h)!=process||ChatActivation.CallSurface(h))return;
                 labels=await Task.Run(inspect);
             }
-            if(!current()||disposed||locked||revision!=sessionRevision||!Desktop.IsWindowVisible(h)||ProcessName(h)!=process)return;
+            if(!current()||disposed||locked||revision!=sessionRevision||!Desktop.IsWindowVisible(h)||WindowIdentity.ProcessName(h)!=process)return;
+            if(system&&PointerOverlayRefresh.DriverNotice(null,null,labels,h))return;
+            if(system&&PointerOverlayRefresh.BatteryNotice(null,null,labels))PointerOverlayRefresh.WatchBattery(h);
             string owner=app??(system?Client(labels.FirstOrDefault()):null);
             if(system&&owner==null&&showDetails){
                 var match=pendingRecords.LastOrDefault(m=>Matches(labels,m)&&(DateTime.UtcNow-m.Observed).TotalSeconds<5);
                 if(match!=null){owner=Client(match.App);labels=new[]{owner}.Concat(labels).ToArray();}
             }
-            if(provisional&&owner==null){placement.Track(h,false);provisional=false;}
             if(!moved&&(known||card||app!=null&&labels.Length>0))moved=placement.Track(h,owner!=null);
             if(moved&&showDetails&&(owner!=null||island!=null)){
                 if(owner!=null){
@@ -464,17 +459,16 @@ internal sealed class MessageBanners : IDisposable {
                         if(!parsed.Generic&&!String.IsNullOrEmpty(parsed.Body))break;
                         await Task.Delay(240*(retry+1));
                         if(!current()||disposed||locked||revision!=sessionRevision)return;
-                        if(!Desktop.IsWindowVisible(h)||process!=ProcessName(h))break;
+                        if(!Desktop.IsWindowVisible(h)||process!=WindowIdentity.ProcessName(h))break;
                         var next=await Task.Run(inspect);
                         if(next.Length>0)labels=next;
                     }
                     if(!current()||disposed||locked||revision!=sessionRevision)return;
-                    provisional=false;
                     var prior=nativeCards.LastOrDefault(c=>c.Handle==h);
                     if(prior==null||!prior.Labels.SequenceEqual(labels)){
                         var item=ChatItem(owner,labels);
                         item.Sources=Source.Popup;
-                        if(Desktop.IsWindowVisible(h)&&process==ProcessName(h))SetOrigin(item,h,system);
+                        if(Desktop.IsWindowVisible(h)&&process==WindowIdentity.ProcessName(h))SetOrigin(item,h,system);
                         if(prior!=null&&(prior.Item.Generic||prior.Item.Title==item.Title&&String.IsNullOrEmpty(prior.Item.Body))){
                             prior.Labels=labels;UpdatePreview(prior.Item,item);
                         }else{
@@ -490,7 +484,7 @@ internal sealed class MessageBanners : IDisposable {
             }
             if(moved){if(!showDetails)return;NativeShown(h,labels,app);return;}
             // If the original could not be parked it remains the only visible card.
-        }catch(ElementNotAvailableException){}catch(InvalidOperationException){}catch(COMException){}finally{if(current()){if(provisional&&Desktop.IsWindowVisible(h)&&placement.Tracks(h))placement.Track(h,false);inspecting.Remove(h);}}
+        }catch(ElementNotAvailableException){}catch(InvalidOperationException){}catch(COMException){}finally{if(current())inspecting.Remove(h);}
     }
     sealed class IslandNativeCard {
         internal IntPtr Handle;internal string[] Labels;internal DateTime Time;internal Message Item;
@@ -593,6 +587,12 @@ internal sealed class MessageBanners : IDisposable {
         recentChats.Add(msg);return true;
     }
     void Detail(Message msg){
+        if(showDetails&&!locked&&!disposed&&!FocusMode&&ActivityTarget!=null&&!msg.Generic){
+            int generation=sessionRevision;
+            ActivityTarget.Observe(msg.App,msg.Title+" "+msg.Body,()=>{
+                if(!disposed&&!locked&&showDetails&&generation==sessionRevision&&Interactive())Activate(msg);
+            });
+        }
         if(!showDetails){
             msg.Visual=null;msg.Title="有新的提醒";msg.Body=null;msg.Generic=true;
         }
@@ -609,7 +609,7 @@ internal sealed class MessageBanners : IDisposable {
         if(app!=null){
             if(msg.Id.HasValue&&!msg.Generic){
                 var surface=recentNative.LastOrDefault(n=>(DateTime.UtcNow-n.Time).TotalSeconds<6&&Matches(n.Lines,msg)&&placement.Tracks(n.Handle));
-                if(surface!=null&&NotificationPlacement.SystemHost(ProcessName(surface.Handle))&&placement.Track(surface.Handle,true)){
+                if(surface!=null&&NotificationPlacement.SystemHost(WindowIdentity.ProcessName(surface.Handle))&&placement.Track(surface.Handle,true)){
                     recentNative.Remove(surface);
                     if(!nativeCards.Any(c=>c.Handle==surface.Handle&&c.Labels.SequenceEqual(surface.Lines))){
                         var popup=ChatItem(app,new[]{msg.Title,msg.Body});
@@ -681,6 +681,9 @@ internal sealed class MessageBanners : IDisposable {
                         var binding=visual.GetBinding(KnownNotificationBindings.ToastGeneric)??visual.Bindings.FirstOrDefault();
                         if(binding!=null){
                             var lines=binding.GetTextElements().SelectMany(t=>(t.Text??"").Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)).Where(t=>!String.IsNullOrWhiteSpace(t)).ToArray();
+                            if(PointerOverlayRefresh.DriverNotice(item.App,item.AppId,lines,IntPtr.Zero))continue;
+                            if(chat==null&&PointerOverlayRefresh.BatteryNotice(item.App,item.AppId,lines))
+                                PointerOverlayRefresh.WatchBattery(IntPtr.Zero);
                             if(chat!=null){
                                 var parsed=ChatItem(chat,lines);item.Generic=parsed.Generic;item.Title=parsed.Title;item.Body=parsed.Body;
                             }else if(lines.Length>0){item.Generic=false;item.Title=lines[0];item.Body=String.Join(" ",lines.Skip(1));}
@@ -788,7 +791,7 @@ internal sealed class MessageBanners : IDisposable {
     }
     static bool OriginalAction(Message msg,IntPtr handle){
         if(handle==IntPtr.Zero||!Desktop.IsWindowVisible(handle))return false;
-        var process=ProcessName(handle);bool system=ShellHost(process);
+        var process=WindowIdentity.ProcessName(handle);bool system=ShellHost(process);
         if(!system&&(Client(process)==null||Client(process)!=Client(msg.App)))return false;
         var root=AutomationElement.FromHandle(handle);
         // Match title and body in the same notification. Only invoke its primary
@@ -836,15 +839,14 @@ internal sealed class MessageBanners : IDisposable {
     static bool FindOriginal(Message msg){
         bool opened=false;
         Desktop.EnumWindows((h,p)=>{
-            if(!Desktop.IsWindowVisible(h)||!ShellHost(ProcessName(h)))return true;
+            if(!Desktop.IsWindowVisible(h)||!ShellHost(WindowIdentity.ProcessName(h)))return true;
             try{opened=OriginalAction(msg,h);}catch(ElementNotAvailableException){}catch(COMException){}
             return !opened;
         },IntPtr.Zero);return opened;
     }
-    [DllImport("user32.dll")]static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
     static void NotificationCenter(){
-        keybd_event(0x5b,0,0,UIntPtr.Zero);keybd_event(0x4e,0,0,UIntPtr.Zero);
-        keybd_event(0x4e,0,2,UIntPtr.Zero);keybd_event(0x5b,0,2,UIntPtr.Zero);
+        Desktop.keybd_event(0x5b,0,0,UIntPtr.Zero);Desktop.keybd_event(0x4e,0,0,UIntPtr.Zero);
+        Desktop.keybd_event(0x4e,0,2,UIntPtr.Zero);Desktop.keybd_event(0x5b,0,2,UIntPtr.Zero);
     }
     async void Activate(Message msg){
         try{
@@ -872,7 +874,7 @@ internal sealed class MessageBanners : IDisposable {
                 }
             }
             if(msg.Generic&&msg.Popup!=IntPtr.Zero&&!msg.Id.HasValue){
-                if(NotificationPlacement.SystemHost(ProcessName(msg.Popup))){NotificationCenter();return;}
+                if(NotificationPlacement.SystemHost(WindowIdentity.ProcessName(msg.Popup))){NotificationCenter();return;}
                 if(Client(msg.App)==null&&placement.Reveal(msg.Popup))return;
             }
             if(!msg.Generic&&await Task.Run(()=>OriginalAction(msg,msg.Popup)||FindOriginal(msg)))return;
@@ -922,13 +924,13 @@ internal sealed class MessageBanners : IDisposable {
     }
     static ImageSource ClientIcon(string app){
         if(Client(app)==null)return null;
-        foreach(var name in app=="微信"?new[]{"Weixin","WeChat"}:new[]{"QQ","QQNT"}){
-            var instances=Process.GetProcessesByName(name);
-            try{foreach(var p in instances){
-                try{var icon=CatalogApp.DesktopIcon(p.MainModule.FileName,96);if(icon!=null)return icon;}catch(System.ComponentModel.Win32Exception){}catch(InvalidOperationException){}
-            }}finally{foreach(var p in instances)p.Dispose();}
+        foreach(int pid in ChatActivation.Processes(app)){
+            var path=WindowIdentity.Executable(IntPtr.Zero,pid);
+            if(path==null)continue;
+            var icon=CatalogApp.DesktopIcon(path,96);
+            if(icon!=null)return icon;
         }
         return null;
     }
-    public void Dispose(){if(status!=null){status.TabletModeChanged-=ModeChanged;status.BarEdgeChanged-=PositionBanner;}disposed=true;System.Threading.Interlocked.Exchange(ref stopTone[0],1);if(listenerSubscribed)try{UserNotificationListener.Current.NotificationChanged-=NotificationChanged;}catch(Exception){}placement.Dispose();Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;if(showHook!=IntPtr.Zero)UnhookWinEvent(showHook);if(nameHook!=IntPtr.Zero)UnhookWinEvent(nameHook);if(locationHook!=IntPtr.Zero)UnhookWinEvent(locationHook);if(destroyHook!=IntPtr.Zero)UnhookWinEvent(destroyHook);poll.Stop();queue.Clear();Dismiss();}
+    public void Dispose(){if(status!=null){status.TabletModeChanged-=ModeChanged;status.BarEdgeChanged-=PositionBanner;}disposed=true;System.Threading.Interlocked.Exchange(ref stopTone[0],1);if(listenerSubscribed)try{UserNotificationListener.Current.NotificationChanged-=NotificationChanged;}catch(Exception){}placement.Dispose();Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;if(showHook!=IntPtr.Zero)Desktop.UnhookWinEvent(showHook);if(nameHook!=IntPtr.Zero)Desktop.UnhookWinEvent(nameHook);if(locationHook!=IntPtr.Zero)Desktop.UnhookWinEvent(locationHook);if(destroyHook!=IntPtr.Zero)Desktop.UnhookWinEvent(destroyHook);poll.Stop();queue.Clear();Dismiss();}
 }

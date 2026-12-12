@@ -10,8 +10,6 @@ internal static class WallpaperTint {
     [StructLayout(LayoutKind.Sequential)]struct XY{public int X,Y;}
     [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(XY point);
     [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr w,int flags);
-    [DllImport("user32.dll")]static extern IntPtr GetDC(IntPtr w);
-    [DllImport("user32.dll")]static extern int ReleaseDC(IntPtr w,IntPtr dc);
     [DllImport("gdi32.dll")]static extern uint GetPixel(IntPtr dc,int x,int y);
     static string Class(IntPtr w){var s=new StringBuilder(80);Desktop.GetClassName(w,s,s.Capacity);return s.ToString();}
     static Color? lastVisible,fileTint;
@@ -43,14 +41,14 @@ internal static class WallpaperTint {
     }
     internal static Color? Sample(){
         var area=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
-        var colors=new List<System.Drawing.Color>();var dc=GetDC(IntPtr.Zero);if(dc==IntPtr.Zero)return BehindWindows();
+        var colors=new List<System.Drawing.Color>();var dc=Desktop.GetDC(IntPtr.Zero);if(dc==IntPtr.Zero)return BehindWindows();
         try{for(int y=1;y<=4;y++)for(int x=1;x<=8;x++){
             var p=new XY{X=area.Left+area.Width*x/9,Y=area.Top+area.Height*y/5};
             string cls=Class(GetAncestor(WindowFromPoint(p),2));
             if(cls!="Progman"&&cls!="WorkerW")continue;
             uint c=GetPixel(dc,p.X,p.Y);if(c==0xffffffff)continue;
             colors.Add(System.Drawing.Color.FromArgb((byte)c,(byte)(c>>8),(byte)(c>>16)));
-        }}finally{ReleaseDC(IntPtr.Zero,dc);}
+        }}finally{Desktop.ReleaseDC(IntPtr.Zero,dc);}
         if(colors.Count<4)return BehindWindows();
         visibleStamp=WallpaperStamp();return lastVisible=Dominant(colors);
     }

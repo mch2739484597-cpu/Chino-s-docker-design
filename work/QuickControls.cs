@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -30,23 +31,11 @@ internal sealed class QuickControls : DockPanel {
     }
     readonly System.Windows.Threading.DispatcherTimer audioPoll=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(500)};
     Action syncAudio;
-    internal static Style ScrollStyle(){
-        var barStyle=new Style(typeof(ScrollBar));
-        barStyle.Setters.Add(new Setter(FrameworkElement.WidthProperty,8.0));
-        barStyle.Setters.Add(new Setter(Control.TemplateProperty,System.Windows.Markup.XamlReader.Parse(
-            @"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ScrollBar'>
-                <Track x:Name='PART_Track' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Orientation='Vertical' IsDirectionReversed='True'>
-                    <Track.DecreaseRepeatButton><RepeatButton Command='ScrollBar.PageUpCommand' Opacity='0'/></Track.DecreaseRepeatButton>
-                    <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='Thumb'><Border HorizontalAlignment='Center' Width='3.5' Background='#65C4CBE1' CornerRadius='2'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
-                    <Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageDownCommand' Opacity='0'/></Track.IncreaseRepeatButton>
-                </Track></ControlTemplate>")));
-        return barStyle;
-    }
     static readonly ControlTemplate DetailViewer=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(
 @"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollViewer'>
     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
         <ScrollContentPresenter x:Name='PART_ScrollContentPresenter' Content='{TemplateBinding Content}' CanContentScroll='{TemplateBinding CanContentScroll}' Margin='0,0,2,0'/>
-        <ScrollBar x:Name='PART_VerticalScrollBar' Grid.Column='1' Style='{DynamicResource DeviceListScrollBar}' Width='9' MinWidth='0' MaxWidth='9' Orientation='Vertical'
+        <ScrollBar x:Name='PART_VerticalScrollBar' Grid.Column='1' Style='{DynamicResource DeviceListScrollBar}' Orientation='Vertical'
             Maximum='{TemplateBinding ScrollableHeight}' ViewportSize='{TemplateBinding ViewportHeight}' Value='{Binding VerticalOffset,RelativeSource={RelativeSource TemplatedParent},Mode=OneWay}'
             Visibility='{TemplateBinding ComputedVerticalScrollBarVisibility}'/>
     </Grid></ControlTemplate>");
@@ -119,7 +108,7 @@ internal sealed class QuickControls : DockPanel {
         SetDock(head,System.Windows.Controls.Dock.Top);view.Children.Add(head);
         var scroller=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
         if(window is ITabletQuickControls){scroller.VerticalScrollBarVisibility=ScrollBarVisibility.Disabled;}
-        if(name=="Wi-Fi"||name=="蓝牙"){scroller.Resources["DeviceListScrollBar"]=ScrollStyle();scroller.Template=DetailViewer;}
+        if(name=="Wi-Fi"||name=="蓝牙"){scroller.Resources["DeviceListScrollBar"]=GlassScroll.Style;scroller.Template=DetailViewer;}
         list=new StackPanel();scroller.Content=list;view.Children.Add(scroller);
         double from=(double)GetValue(SlideFractionProperty);
         if(isHome){
@@ -210,7 +199,7 @@ internal sealed class QuickControls : DockPanel {
             await Task.Delay(3500);
         }
     }
-    static bool? AirplaneMode(){
+    internal static bool? AirplaneMode(){
         try{
             object state=Microsoft.Win32.Registry.GetValue(
                 @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState","",null);
@@ -218,6 +207,27 @@ internal sealed class QuickControls : DockPanel {
             if(Equals(state,0))return false;
         }catch(System.Security.SecurityException){}catch(UnauthorizedAccessException){}catch(System.IO.IOException){}
         return null;
+    }
+    // Shared by the tablet and the island. Do not load the optional tablet
+    // assembly just to change the system radio state on a desktop.
+    [ComImport,Guid("DB3AFBFB-08E6-46C6-AA70-BF9A34C30AB7"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IRadioManager {
+        void IsRMSupported(out int supported);
+        void GetUIRadioInstances(out IntPtr instances);
+        void GetSystemRadioState(out int radiosOn,out int hardware,out int reason);
+        void SetSystemRadioState(int radiosOn);
+    }
+    internal static bool ToggleFlight(bool? target=null){
+        var type=Type.GetTypeFromCLSID(new Guid("581333F6-28DB-41BE-BC7A-FF201F12F3F6"),true);
+        var radio=(IRadioManager)Activator.CreateInstance(type);
+        try{
+            int enabled,hardware,reason;
+            radio.GetSystemRadioState(out enabled,out hardware,out reason);
+            bool desired=target??(enabled!=0);
+            if(desired!=(enabled==0))radio.SetSystemRadioState(desired?0:1);
+            radio.GetSystemRadioState(out enabled,out hardware,out reason);
+            return enabled==0;
+        }finally{Marshal.ReleaseComObject(radio);}
     }
     static readonly ControlTemplate SliderSkin=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(
 @"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='{x:Type Slider}'>
@@ -238,7 +248,7 @@ internal sealed class QuickControls : DockPanel {
         </Track>
     </Grid><ControlTemplate.Triggers><Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='0.42'/></Trigger></ControlTemplate.Triggers>
 </ControlTemplate>");
-    static Slider LevelSlider(string name){
+    internal static Slider LevelSlider(string name){
         var s=new Slider{Template=SliderSkin,Minimum=0,Maximum=100,IsMoveToPointEnabled=false,Margin=new Thickness(10,0,6,0),VerticalAlignment=VerticalAlignment.Center};
         Action<Point> seek=point=>{
             var track=(Track)s.Template.FindName("PART_Track",s);
@@ -397,7 +407,7 @@ internal sealed class QuickControls : DockPanel {
     }
     static byte? pendingBrightness;
     static bool writingBrightness;
-    static async void QueueBrightness(byte target,Slider slider){
+    internal static async void QueueBrightness(byte target,Slider slider){
         pendingBrightness=target;
         if(writingBrightness)return;
         writingBrightness=true;

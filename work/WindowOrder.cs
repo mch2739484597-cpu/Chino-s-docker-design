@@ -1,14 +1,36 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-// Older versions tagged windows they temporarily promoted. During migration
-// restore only a window tagged by the exiting Dock instance.
+// Recovery for windows marked by a previous Dock build.
 internal static class WindowOrder {
     const string Owner="LumaDock.SelectedWindowOwner";
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr GetProp(IntPtr h,string key);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr RemoveProp(IntPtr h,string key);
-    [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint flags);
+    const int Topmost=0x8;
+    const uint OrderOnly=0x0613;
+
+
+    internal static void RecoverAbandoned(){
+        Desktop.EnumWindows(delegate(IntPtr h,IntPtr unused){
+            long owner=Desktop.GetProp(h,Owner).ToInt64();
+            if(owner<=0||owner>int.MaxValue)return true;
+            try{
+                using(var process=Process.GetProcessById((int)owner)){
+                    if(!process.HasExited)return true;
+                }
+            }catch(ArgumentException){} // The Dock instance that wrote the tag has exited.
+            catch(InvalidOperationException){return true;}
+            catch(System.ComponentModel.Win32Exception){return true;}
+            Release(h,(int)owner);
+            return true;
+        },IntPtr.Zero);
+    }
     internal static void Release(IntPtr h,int pid){
-        if(h!=IntPtr.Zero&&GetProp(h,Owner).ToInt64()==pid && SetWindowPos(h,new IntPtr(-2),0,0,0,0,0x4213))RemoveProp(h,Owner);
+        if(pid<=0 || h==IntPtr.Zero || Desktop.GetProp(h,Owner).ToInt64()!=pid)return;
+        if((Desktop.GetWindowLong(h,-20)&Topmost)!=0){
+            uint flags=Desktop.IsHungAppWindow(h)?OrderOnly|0x4000u:OrderOnly;
+            if(!Desktop.SetWindowPos(h,new IntPtr(-2),0,0,0,0,flags) ||
+                (Desktop.GetWindowLong(h,-20)&Topmost)!=0)return;
+        }
+        if(Desktop.GetProp(h,Owner).ToInt64()==pid)Desktop.RemoveProp(h,Owner);
     }
 }

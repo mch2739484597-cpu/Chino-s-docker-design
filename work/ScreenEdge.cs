@@ -9,36 +9,29 @@ internal sealed class ScreenEdge : IDisposable {
         public uint Size; public IntPtr Handle; public uint Callback,Edge; public Desktop.Rect Rect; public IntPtr Param;
     }
     [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint message,ref Data data);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr window,string name);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string message);
-    [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
-    [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(System.Drawing.Point point);
-    [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr h,uint flags);
-    [DllImport("user32.dll")]static extern bool ScreenToClient(IntPtr h,ref System.Drawing.Point point);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool PostMessage(IntPtr h,uint message,IntPtr wParam,IntPtr lParam);
     internal static bool ShouldReplaceTaskbar(DockFeature features){
         return (features&(DockFeature.Dock|DockFeature.ShowNativeTaskbar))==DockFeature.Dock;
     }
-    static bool BottomTaskbar(System.Drawing.Rectangle screen,System.Drawing.Rectangle tray){
+    internal static bool BottomTaskbar(System.Drawing.Rectangle screen,System.Drawing.Rectangle tray){
         return tray.Width>0&&tray.Height>0&&tray.Left<=screen.Left+2&&tray.Right>=screen.Right-2&&
             tray.Bottom>=screen.Bottom-2&&tray.Top>=screen.Top+screen.Height/2;
     }
     internal static int BottomWithTaskbar(System.Drawing.Rectangle screen,int workBottom,System.Drawing.Rectangle tray){
         return BottomTaskbar(screen,tray)?Math.Min(screen.Bottom,tray.Top):workBottom;
     }
-    static bool ReadTaskbar(IntPtr h,out System.Drawing.Rectangle tray){
+    internal static bool ReadTaskbar(IntPtr h,out System.Drawing.Rectangle tray){
         tray=System.Drawing.Rectangle.Empty;
         Desktop.Rect rect; int cloak;
-        if(h==IntPtr.Zero||!Desktop.IsWindowVisible(h)||GetProp(h,"LumaDock.ShellRegion")!=IntPtr.Zero||
+        if(h==IntPtr.Zero||!Desktop.IsWindowVisible(h)||Desktop.GetProp(h,"LumaDock.ShellRegion")!=IntPtr.Zero||
             !Desktop.GetWindowRect(h,out rect)||(Desktop.DwmGetWindowAttribute(h,14,out cloak,4)==0&&cloak!=0))return false;
         tray=System.Drawing.Rectangle.FromLTRB(rect.Left,rect.Top,rect.Right,rect.Bottom);
         return true;
     }
     internal static bool TaskbarOwnsPoint(IntPtr tray,int x,int y){
         if(tray==IntPtr.Zero)return false;
-        var hit=WindowFromPoint(new System.Drawing.Point(x,y));
-        return hit==tray||hit!=IntPtr.Zero&&(GetAncestor(hit,2)==tray||GetAncestor(hit,3)==tray);
+        var hit=Desktop.WindowFromPoint(new System.Drawing.Point(x,y));
+        return hit==tray||hit!=IntPtr.Zero&&(Desktop.GetAncestor(hit,2)==tray||Desktop.GetAncestor(hit,3)==tray);
     }
     internal static int VisibleNativeBottom(IntPtr h,System.Drawing.Rectangle screen,int workBottom){
         System.Drawing.Rectangle tray;
@@ -62,30 +55,17 @@ internal sealed class ScreenEdge : IDisposable {
     internal static int NativeBottom(System.Drawing.Rectangle screen,int workBottom){
         return VisibleNativeBottom(PrimaryTaskbar(),screen,workBottom);
     }
-    internal static void RevealNativeTaskbarAtEdge(IntPtr h,System.Drawing.Rectangle screen,System.Drawing.Point mouse){
-        if(!DockShelfOverlap.AtBottomEdge(mouse,screen))return;
-        System.Drawing.Rectangle tray;
-        if(!ReadTaskbar(h,out tray)||!BottomTaskbar(screen,tray))return;
-        if(!TaskbarOwnsPoint(h,mouse.X,mouse.Y)){
-            // Stay in Explorer's existing z-order band, without taking focus,
-            // showing a hidden window, or changing its auto-hide preference.
-            var band=(Desktop.GetWindowLong(h,-20)&8)!=0?new IntPtr(-1):IntPtr.Zero;
-            SetWindowPos(h,band,0,0,0,0,0x4213); // ASYNC | NOOWNERZORDER | NOACTIVATE | NOMOVE | NOSIZE
-        }else if(tray.Top<screen.Bottom-2)return;
-        var point=mouse;
-        if(ScreenToClient(h,ref point))
-            PostMessage(h,0x0200,IntPtr.Zero,new IntPtr(unchecked((point.X&65535)|(Math.Max(0,point.Y)<<16))));
-    }
-    internal static IntPtr PrimaryTaskbar(){return FindWindow("Shell_TrayWnd",null);}
+    internal static IntPtr PrimaryTaskbar(){return Desktop.FindWindow("Shell_TrayWnd",null);}
     internal static bool NativeAutoHide(){
         var d=new Data{Size=(uint)Marshal.SizeOf(typeof(Data))};
         return (SHAppBarMessage(4,ref d).ToUInt64()&1)!=0;
     }
-    internal static void SetNativeAutoHide(bool enabled){
-        var d=new Data{Size=(uint)Marshal.SizeOf(typeof(Data)),Handle=FindWindow("Shell_TrayWnd",null)};
-        if(d.Handle==IntPtr.Zero)return;
+    internal static bool SetNativeAutoHide(bool enabled){
+        var d=new Data{Size=(uint)Marshal.SizeOf(typeof(Data)),Handle=Desktop.FindWindow("Shell_TrayWnd",null)};
+        if(d.Handle==IntPtr.Zero)return false;
         long flags=(long)SHAppBarMessage(4,ref d).ToUInt64();
-        d.Param=new IntPtr(enabled?flags|1:flags&~1L);SHAppBarMessage(10,ref d);
+        d.Param=new IntPtr(enabled?flags|1:flags&~1L);
+        return SHAppBarMessage(10,ref d)!=UIntPtr.Zero;
     }
     // Reserve just the part of the keyboard not already excluded by Windows.
     internal sealed class KeyboardSpace : IDisposable {
@@ -114,9 +94,6 @@ internal sealed class ScreenEdge : IDisposable {
     int thickness;
     delegate void MoveEvent(IntPtr hook,uint kind,IntPtr h,int obj,int child,uint thread,uint time);
     [DllImport("user32.dll")]static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr module,MoveEvent cb,uint pid,uint thread,uint flags);
-    [DllImport("user32.dll")]static extern bool UnhookWinEvent(IntPtr hook);
-    [DllImport("user32.dll")]static extern short GetAsyncKeyState(int key);
-    [DllImport("user32.dll")]static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")]static extern int GetWindowRgnBox(IntPtr h,out Desktop.Rect bounds);
     readonly MoveEvent moveCallback;
     IntPtr moveHook,moving,lastFixed;
@@ -147,14 +124,14 @@ internal sealed class ScreenEdge : IDisposable {
         int style=Desktop.GetWindowLong(h,-16);
         bool caption=(style&0xc00000)==0xc00000;
         bool customFrame=(style&0x40000)!=0&&(Desktop.GetWindowLong(h,-20)&0x80)==0;
-        return (style&0x40000000)==0&&(caption||customFrame)&&(IsZoomed(h)||!DesktopIcons.Fullscreen(h));
+        return (style&0x40000000)==0&&(caption||customFrame)&&(Desktop.IsZoomed(h)||!DesktopIcons.Fullscreen(h));
     }
     void MoveChanged(IntPtr hook,uint kind,IntPtr h,int obj,int child,uint thread,uint time){
         if(disposed)return;
         if(kind==10){moving=h;startBounds=WindowFrame.DisplayBounds(h);return;}
         if(moving!=h)return;
         moving=IntPtr.Zero;lastFixed=IntPtr.Zero;
-        if(h!=Desktop.GetForegroundWindow()||!CaptionWindow(h)||!registered||IsZoomed(h))return;
+        if(h!=Desktop.GetForegroundWindow()||!CaptionWindow(h)||!registered||Desktop.IsZoomed(h))return;
         var p=System.Windows.Forms.Cursor.Position;
         var bounds=WindowFrame.DisplayBounds(h);
         if(bounds.Size==startBounds.Size&&bounds.Location!=startBounds.Location&&p.X>=reserved.Left&&p.X<reserved.Right&&
@@ -167,7 +144,7 @@ internal sealed class ScreenEdge : IDisposable {
     bool retryUsed;
     bool modeSettling;
     void ProtectCaption(IntPtr h){
-        if(modeSettling||moving!=IntPtr.Zero||GetAsyncKeyState(1)<0||!CaptionWindow(h))return;
+        if(modeSettling||moving!=IntPtr.Zero||Desktop.GetAsyncKeyState(1)<0||!CaptionWindow(h))return;
         var frame=WindowFrame.DisplayBounds(h);
         if(frame.IsEmpty||frame.Top>=reserved.Bottom||frame.Bottom<=reserved.Top){lastFixed=IntPtr.Zero;return;}
         int now=Environment.TickCount;
@@ -180,12 +157,12 @@ internal sealed class ScreenEdge : IDisposable {
         lastFixed=h;lastOverlap=frame;lastAttempt=now;
         // Do not post a size sampled before the client finished its own layout.
         // Only maximized, resizable desktop windows need their bottom edge preserved.
-        if(IsZoomed(h)){
+        if(Desktop.IsZoomed(h)){
             Desktop.Rect clip;
             if((Desktop.GetWindowLong(h,-16)&0x40000)==0||GetWindowRgnBox(h,out clip)!=0)return;
             if(frame.Height<=delta)return;
-            SetWindowPos(h,IntPtr.Zero,r.Left,r.Top+delta,r.Right-r.Left,r.Bottom-r.Top-delta,0x4014);
-        }else SetWindowPos(h,IntPtr.Zero,r.Left,r.Top+delta,0,0,0x4015);
+            Desktop.SetWindowPos(h,IntPtr.Zero,r.Left,r.Top+delta,r.Right-r.Left,r.Bottom-r.Top-delta,0x4014);
+        }else Desktop.SetWindowPos(h,IntPtr.Zero,r.Left,r.Top+delta,0,0,0x4015);
     }
     internal void Align(){
         Desktop.Rect actual;
@@ -204,7 +181,7 @@ internal sealed class ScreenEdge : IDisposable {
         if(reserved.Bottom<=reserved.Top)return;
         if(top)ProtectCaption(Desktop.GetForegroundWindow());
         if(actual.Left!=reserved.Left||actual.Top!=reserved.Top||actual.Right!=reserved.Right||actual.Bottom!=reserved.Bottom)
-            SetWindowPos(source.Handle,IntPtr.Zero,reserved.Left,reserved.Top,reserved.Right-reserved.Left,reserved.Bottom-reserved.Top,0x214);
+            Desktop.SetWindowPos(source.Handle,IntPtr.Zero,reserved.Left,reserved.Top,reserved.Right-reserved.Left,reserved.Bottom-reserved.Top,0x214);
     }
     const int Changed=0x812B;
     Data DataFor(){return new Data{Size=(uint)Marshal.SizeOf(typeof(Data)),Handle=source.Handle,Edge=top?1u:3u,Callback=Changed};}
@@ -248,5 +225,5 @@ internal sealed class ScreenEdge : IDisposable {
         }
         return IntPtr.Zero;
     }
-    public void Dispose(){disposed=true;if(moveHook!=IntPtr.Zero)UnhookWinEvent(moveHook);source.RemoveHook(Message);if(registered){var d=DataFor();SHAppBarMessage(1,ref d);registered=false;}}
+    public void Dispose(){disposed=true;if(moveHook!=IntPtr.Zero)Desktop.UnhookWinEvent(moveHook);source.RemoveHook(Message);if(registered){var d=DataFor();SHAppBarMessage(1,ref d);registered=false;}}
 }

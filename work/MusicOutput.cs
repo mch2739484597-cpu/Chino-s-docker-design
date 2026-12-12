@@ -26,9 +26,14 @@ internal static partial class AudioStatus {
 
     internal static string MusicPlayerName(string source){
         if(String.IsNullOrWhiteSpace(source))return null;
+        var file=Path.GetFileName(source).ToLowerInvariant();
+        var id=file.EndsWith(".exe",StringComparison.Ordinal)?file.Substring(0,file.Length-4):file;
+        switch(id){
+            case "cloudmusic": case "cloudmusic_util": case "cloudmusicplayer":
+            case "netease.cloudmusic": case "inflink-rs": case "inflinkrs": return "网易云音乐";
+        }
         var name=Path.GetFileNameWithoutExtension(source).ToLowerInvariant();
         switch(name){
-            case "cloudmusic": case "cloudmusic_util": case "cloudmusicplayer": return "网易云音乐";
             case "qqmusic": case "qqmusicplayer": case "qqmusicexternal": return "QQ音乐";
         }
         // Packaged desktop apps report their registered ID instead of an exe name.

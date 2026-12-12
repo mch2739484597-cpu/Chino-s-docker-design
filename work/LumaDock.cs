@@ -15,8 +15,9 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyFileVersion("2.3.4.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.3.4")]
+[assembly:System.Reflection.AssemblyVersion("2.3.5.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.3.5.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.3.5")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -49,6 +50,34 @@ internal static class Desktop {
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] internal static extern int GetWindowText(IntPtr hwnd, StringBuilder text,int length);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] internal static extern int GetClassName(IntPtr hwnd,StringBuilder text,int length);
+    [DllImport("user32.dll")] internal static extern bool EnumChildWindows(IntPtr parent,Desktop.Callback visitor,IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern IntPtr FindWindow(string name,string title);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+    [DllImport("user32.dll")] internal static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
+    [DllImport("user32.dll")] internal static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+    [DllImport("user32.dll")] internal static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] internal static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] internal static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport("user32.dll")] internal static extern bool GetWindowDisplayAffinity(IntPtr window,out uint affinity);
+    [DllImport("user32.dll")] internal static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("user32.dll")] internal static extern int SetWindowLong(IntPtr h,int index,int value);
+    [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
+    [DllImport("user32.dll")] internal static extern bool SetLayeredWindowAttributes(IntPtr h,uint key,byte alpha,uint flags);
+    [DllImport("user32.dll")] internal static extern int SetWindowRgn(IntPtr h,IntPtr region,bool redraw);
+    [DllImport("user32.dll")] internal static extern bool RedrawWindow(IntPtr w,IntPtr rect,IntPtr region,uint flags);
+    [DllImport("user32.dll")] internal static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] internal static extern int ReleaseDC(IntPtr h,IntPtr dc);
+    [DllImport("user32.dll")] internal static extern bool PrintWindow(IntPtr window,IntPtr dc,uint flags);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern IntPtr GetProp(IntPtr w,string name);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern bool SetProp(IntPtr w,string name,IntPtr value);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern IntPtr RemoveProp(IntPtr w,string name);
+    [DllImport("user32.dll")] internal static extern bool RegisterHotKey(IntPtr h,int id,uint modifiers,uint key);
+    [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(IntPtr h,int id);
+    [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] internal static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr tag);
+    [DllImport("user32.dll")] internal static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] internal static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] internal static extern uint GetClipboardSequenceNumber();
     [DllImport("dwmapi.dll")] internal static extern int DwmGetWindowAttribute(IntPtr hwnd,int key,out int result,int size);
     [StructLayout(LayoutKind.Sequential)] internal struct Rect { public int Left,Top,Right,Bottom; }
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr hwnd,out Rect bounds);
@@ -80,10 +109,6 @@ internal sealed partial class Dock : Window {
     readonly Border shelf=new Border();
     internal FrameworkElement StatusBarBackdrop {get{return shelf;}}
     readonly ScaleTransform shelfScale=new ScaleTransform();
-    readonly Image lens=new Image{Stretch=Stretch.Fill,IsHitTestVisible=false};
-    LiquidGlass.RimBuffer rimBuffer=new LiquidGlass.RimBuffer();
-    readonly DispatcherTimer lensTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(4)};
-    bool sampling;
     double baseWidth;
     readonly List<FrameworkElement> tiles=new List<FrameworkElement>();
     readonly List<string> pins=new List<string>();
@@ -109,8 +134,10 @@ internal sealed partial class Dock : Window {
     DockPreview hoverPreview;
     Island island;
     VolumeHud volumeHud;
+    readonly AudioStatus.VolumeFeed volumeKeys;
     ShellBars status;
     bool replacesTaskbar,guardReady,initialized;
+    IntPtr configuredTaskbar;
     DockFeature features;
     DockSettings settingsWindow;
     static readonly Lazy<System.Drawing.Icon> appIcon=new Lazy<System.Drawing.Icon>(()=>System.Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location));
@@ -136,7 +163,6 @@ internal sealed partial class Dock : Window {
     int tintTicks;
     Color? lastTint;
     static SolidColorBrush Brush(string hex) { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
-    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
     void EndLaunch(LaunchTransition stage){
         if(stage==null)return;
         if(opening==stage){
@@ -156,9 +182,8 @@ internal sealed partial class Dock : Window {
     }
     static readonly string taskManagerPath=System.IO.Path.Combine(Environment.SystemDirectory,"Taskmgr.exe");
     static readonly Lazy<string> taskManagerId=new Lazy<string>(()=>TaskbarList.Identify(IntPtr.Zero,taskManagerPath,null).Id);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string cls,string name);
     static IntPtr TaskManagerWindow(){
-        var w=FindWindow("TaskManagerWindow",null);
+        var w=Desktop.FindWindow("TaskManagerWindow",null);
         int pid;
         return Desktop.GetWindowThreadProcessId(w,out pid)!=0&&Same(taskManagerPath,WindowIdentity.Executable(w,pid))?w:IntPtr.Zero;
     }
@@ -191,11 +216,7 @@ internal sealed partial class Dock : Window {
         if(request!=selection||closing)return true;
         if(chat!=IntPtr.Zero){
             lastQqChat=chat;Desktop.GetWindowThreadProcessId(chat,out lastQqPid);
-            if(Desktop.IsIconic(chat)&&windowEvents!=null&&DockSettings.AnimationsEnabled){
-                RestorePinned(new Entry("","","","",null){Handle=chat,ProcessId=lastQqPid,LaunchPath=key},origin,300);
-            }else if(windowEvents!=null&&IsCovered(chat))
-                await windowEvents.Opened(chat,()=>request==selection&&!closing,()=>RestoreAndRaise(chat,request),origin:origin);
-            else RestoreAndRaise(chat,request);
+            FocusWindow(chat,origin);
             return true;
         }
         bool animate=windowEvents!=null&&DockSettings.AnimationsEnabled;
@@ -289,12 +310,8 @@ internal sealed partial class Dock : Window {
             }
             if(chat!=IntPtr.Zero){
                 var point=origin??MinimizeTarget(chat,false);
-                if(Desktop.IsIconic(chat)){
-                    if(opening!=null&&Same(opening.Key,key))return;
-                    EndLaunch(opening);
-                    int pid;Desktop.GetWindowThreadProcessId(chat,out pid);
-                    RestorePinned(new Entry("","","","",null){Handle=chat,ProcessId=pid,LaunchPath=key},point,500);
-                }else FocusWindow(chat,point);
+                EndLaunch(opening);
+                FocusWindow(chat,point);
                 return;
             }
         }
@@ -350,6 +367,7 @@ internal sealed partial class Dock : Window {
             else if(expected!=null&&System.IO.Path.IsPathRooted(expected)&&!String.Equals(System.IO.Path.GetExtension(expected),".exe",StringComparison.OrdinalIgnoreCase))
                 expected=AssociatedExecutable(System.IO.Path.GetExtension(expected));
             if(!System.IO.Path.IsPathRooted(expected??"")||!String.Equals(System.IO.Path.GetExtension(expected),".exe",StringComparison.OrdinalIgnoreCase))expected=null;
+            bool cloudMusic=Same(System.IO.Path.GetFileName(expected),"cloudmusic.exe");
             int launcherPid=0;
             var before=new HashSet<IntPtr>();
             var alreadyMinimized=new HashSet<IntPtr>();
@@ -370,6 +388,7 @@ internal sealed partial class Dock : Window {
                 // minimized sibling is a candidate only after the app restores it.
                 if(alreadyMinimized.Contains(w)&&Desktop.IsIconic(w))return false;
                 int pid;Desktop.GetWindowThreadProcessId(w,out pid);
+                if(cloudMusic&&LaunchTransition.IsCloudMusicConsole(w,pid,expected))return false;
                 int started=System.Threading.Volatile.Read(ref launcherPid);
                 if(started!=0&&!explorer&&pid==started)return true;
                 string target=WindowIdentity.Executable(w,pid);
@@ -387,7 +406,10 @@ internal sealed partial class Dock : Window {
             else if(!qqLogin&&!severalHidden&&hiddenMain!=IntPtr.Zero)stage.PrepareHidden(hiddenMain);
             TrackLaunch(stage,stage.HeldWindow);
             Desktop.SetForegroundWindow(new WindowInteropHelper(this).Handle);
-            if(info.WindowStyle!=ProcessWindowStyle.Maximized&&!qqLogin&&guardReady&&!explorer&&expected!=null&&!Same(expected,taskManagerPath)&&!System.IO.Path.GetExtension(path).Equals(".url",StringComparison.OrdinalIgnoreCase))
+            // BetterNCM creates a console before OrpheusBrowserHost. Do not
+            // override the player's first ShowWindow(SW_HIDE) with SW_MINIMIZE.
+            if(info.WindowStyle!=ProcessWindowStyle.Maximized&&!qqLogin&&guardReady&&!explorer&&expected!=null&&!Same(expected,taskManagerPath)&&
+                !cloudMusic&&!System.IO.Path.GetExtension(path).Equals(".url",StringComparison.OrdinalIgnoreCase))
                 info.WindowStyle=ProcessWindowStyle.Minimized;
             using(var process=await System.Threading.Tasks.Task.Run(()=>{
                 var launched=Process.Start(info);
@@ -395,7 +417,7 @@ internal sealed partial class Dock : Window {
                 return launched;
             })){
                 if(request!=selection||closing)return;
-                if(process!=null)AllowSetForegroundWindow(launcherPid);
+                if(process!=null)Desktop.AllowSetForegroundWindow(launcherPid);
                 // A broker can hand off to a child before ShellExecute returns.
                 await System.Threading.Tasks.Task.Run(()=>Desktop.EnumWindows((w,p)=>{
                     stage.WindowShown(w);return true;
@@ -415,6 +437,8 @@ internal sealed partial class Dock : Window {
     }
     [DllImport("user32.dll",EntryPoint="GetShellWindow")] static extern IntPtr DesktopShell();
     public Dock(bool preview) {
+        volumeKeys=new AudioStatus.VolumeFeed(ShowHardwareVolume,true);
+        Closed+=(s,e)=>volumeKeys.Dispose();
         this.preview=preview;features=preview?DockFeature.All:DockSettings.Read();
         Title="Chino Docker design"; WindowStyle=WindowStyle.None; AllowsTransparency=true; Background=null;
         ShowInTaskbar=false; ShowActivated=false; Topmost=true; ResizeMode=ResizeMode.NoResize;
@@ -422,7 +446,9 @@ internal sealed partial class Dock : Window {
         var grid=new Grid();
         shelf.Background=LiquidGlass.BodyBrush();shelf.CornerRadius=new CornerRadius(31); shelf.Height=64; shelf.VerticalAlignment=VerticalAlignment.Bottom;
         shelf.BorderBrush=LiquidGlass.RimBrush();shelf.BorderThickness=new Thickness(1.2);
-        shelf.Child=lens;shelf.HorizontalAlignment=HorizontalAlignment.Center;
+        var rimLight=new Border{CornerRadius=new CornerRadius(30),IsHitTestVisible=false};
+        rimLight.SizeChanged+=(s,e)=>rimLight.Background=LiquidGlass.RimLightBrush(e.NewSize.Width,e.NewSize.Height);
+        shelf.Child=rimLight;shelf.HorizontalAlignment=HorizontalAlignment.Center;
         shelf.RenderTransformOrigin=new Point(.5,1);shelf.RenderTransform=shelfScale;
         shelf.Margin=new Thickness(0,0,0,2); grid.Children.Add(shelf);
         for(int i=0;i<3;i++)dockFace.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
@@ -446,10 +472,12 @@ internal sealed partial class Dock : Window {
         SourceInitialized+=(s,e)=>{
             IntPtr h=new WindowInteropHelper(this).Handle;
             new WindowInteropHelper(this).EnsureHandle();
-            SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x80|0x08000000);
+            Desktop.SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x80|0x08000000);
             HwndSource.FromHwnd(h).AddHook(ShellBars.NoActivateOnClick);
             if(!preview){
-                desktopIcons=new DesktopIcons(HwndSource.FromHwnd(h),OpenStartFromKey,AdjustVolume);
+                var pointerOverlay=new PointerOverlayRefresh(HwndSource.FromHwnd(h));
+                Closed+=(sender,args)=>pointerOverlay.Dispose();
+                desktopIcons=new DesktopIcons(HwndSource.FromHwnd(h),OpenStartFromKey,volumeKeys.Send);
                 desktopIcons.ShortcutPointer=shortcutArrows.Pointer;
                 desktopIcons.OverviewRequested=direction=>{if(Enabled(DockFeature.Dock))ShowOverview(direction);};
                 desktopLayout=new DesktopLayout(folder);
@@ -458,19 +486,14 @@ internal sealed partial class Dock : Window {
                 desktopIcons.DesktopMenuSelected+=desktopLayout.MenuSelected;
                 desktopIcons.DesktopMenuCancelled+=desktopLayout.CancelMenu;
 
-                hoverPreview=new DockPreview(this,w=>windowEvents==null?null:windowEvents.Frame(w),w=>{
-                    FrameworkElement tile;
-                    if(windowTiles.TryGetValue(w,out tile)&&((TileSlot)tile).Item.Members.Length>1){FocusWindow(w);return;}
-                    if(windowEvents!=null)windowEvents.Cancel();
-                    RestoreAndRaise(w,++selection);
-                },CloseAppWindow);
+                hoverPreview=new DockPreview(this,w=>windowEvents==null?null:windowEvents.Frame(w),w=>FocusWindow(w),CloseAppWindow);
                 desktopIcons.PressStarted+=root=>{var bar=status;if(bar!=null)bar.RecordPress(root);};
                 desktopIcons.CaptionPressed+=(root,confirmed)=>{var events=windowEvents;if(events!=null)events.CaptionInput(root,confirmed);};
                 desktopIcons.CaptionHovered+=root=>Dispatcher.BeginInvoke(new Action(()=>{if(!closing&&windowEvents!=null)windowEvents.Remember(root);}));
                 desktopIcons.CaptionReleased+=root=>{if(windowEvents!=null)windowEvents.ObserveNativeMinimize(root);};
                 desktopIcons.PointerDown+=root=>{
                     if(menuOpen){int owner;Desktop.GetWindowThreadProcessId(root,out owner);
-                        if(owner!=Process.GetCurrentProcess().Id)activeDockMenu.IsOpen=false;}
+                        if(owner!=ownPid)activeDockMenu.IsOpen=false;}
                     if(!hoverPreview.Owns(root)){hoverPreview.Dismiss();if(root!=h)selection++;}
                     if(windowEvents!=null)windowEvents.OnPress(root);
                     if(status!=null)status.PointerDown(root);
@@ -491,11 +514,10 @@ internal sealed partial class Dock : Window {
             ApplyFeatures(features,true);if(!preview)DockUpdates.Startup();
         };
         edgeTimer.Tick+=(s,e)=>TrackEdge();
-        lensTimer.Tick+=(s,e)=>RefreshLens();
         refresh.Tick+=(s,e)=>{if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Refresh();UpdateDock();};
         MouseMove+=(s,e)=>StartAnimation(); MouseLeave+=(s,e)=>StartAnimation();
-        Closing+=(s,e)=>{closing=true;shortcutArrows.Dispose();selection++;EndLaunch(opening);if(hoverPreview!=null)hoverPreview.Dismiss();if(overview!=null)overview.Close();if(banners!=null)banners.Dispose();if(windowEvents!=null)windowEvents.Dispose();if(volumeHud!=null)volumeHud.Close();edgeTimer.Stop();if(upperEdge!=null)upperEdge.Dispose();if(replacesTaskbar)ShellBars.ReplaceTaskbar(false);if(recoveryIcon!=null)recoveryIcon.Dispose();if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Suspend();if(settingsWindow!=null)settingsWindow.Close();if(desktopIcons!=null){desktopIcons.Dispose();desktopIcons=null;}if(island!=null)island.Close();if(status!=null)status.Close();};
-        Closed+=(s,e)=>{lensTimer.Stop();refresh.Stop();StopAnimation();StopTaskbarFrames();};
+        Closing+=(s,e)=>{closing=true;shortcutArrows.Dispose();selection++;EndLaunch(opening);if(hoverPreview!=null)hoverPreview.Dismiss();if(overview!=null)overview.Close();if(banners!=null)banners.Dispose();if(windowEvents!=null)windowEvents.Dispose();if(volumeHud!=null)volumeHud.Close();edgeTimer.Stop();ReleaseIdleTaskbar();if(upperEdge!=null)upperEdge.Dispose();if(guardReady)ShellBars.SetTaskbarMode(false,false);if(recoveryIcon!=null)recoveryIcon.Dispose();if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Suspend();if(settingsWindow!=null)settingsWindow.Close();if(desktopIcons!=null){desktopIcons.Dispose();desktopIcons=null;}if(island!=null)island.Close();if(status!=null)status.Close();};
+        Closed+=(s,e)=>{nativeTaskbarHover.Dispose();refresh.Stop();StopAnimation();StopTaskbarFrames();};
     }
     void ApplyFeatures(DockFeature next,bool first=false){
         if(RunLog.Enabled)RunLog.Event("features.applied","flags="+(int)next);
@@ -509,6 +531,7 @@ internal sealed partial class Dock : Window {
         DockSettings.FollowWindowsMotion=Enabled(DockFeature.FollowWindowsMotion);
         if(status!=null&&((prior^next)&DockFeature.FollowWindowsMotion)!=0)status.RefreshBottomMotion();
         bool dock=Enabled(DockFeature.Dock),motion=Enabled(DockFeature.Motion),top=Enabled(DockFeature.Bar);
+        if(!dock||!Enabled(DockFeature.ShowNativeTaskbar))nativeTaskbarHover.Dispose();
         if(desktopIcons!=null){desktopIcons.DockEnabled=dock;desktopIcons.EffectsEnabled=motion;desktopIcons.BarEnabled=top;}
         if(!motion||!dock)EndLaunch(opening);
         if(!motion&&windowEvents!=null){windowEvents.Dispose();windowEvents=null;}
@@ -521,14 +544,19 @@ internal sealed partial class Dock : Window {
         bool barAreaChange=first||((prior^next)&(DockFeature.Bar|DockFeature.AutoHideBar|DockFeature.BottomBar))!=0||
             (top&&Enabled(DockFeature.BottomBar)&&((prior^next)&DockFeature.Dock)!=0);
         bool replace=guardReady&&ScreenEdge.ShouldReplaceTaskbar(next);
-        bool taskbarChange=replacesTaskbar!=replace;
+        bool taskbarChange=guardReady&&(replacesTaskbar!=replace||DockSettings.NativeTaskbarAutoHide(prior)!=DockSettings.NativeTaskbarAutoHide(next));
         if(!first&&(barAreaChange||taskbarChange)&&dock&&desktopLayout!=null)desktopLayout.BeforeBarChange();
-        if(taskbarChange||(first&&guardReady&&Enabled(DockFeature.ShowNativeTaskbar))){
+        if(guardReady&&(first||taskbarChange)){
             // An interrupted previous session may have left its region on Explorer.
-            ShellBars.ReplaceTaskbar(replace);
+            ReleaseIdleTaskbar();
+            configuredTaskbar=ScreenEdge.PrimaryTaskbar();
+            ShellBars.SetTaskbarMode(replace,DockSettings.NativeTaskbarAutoHide(next));
             replacesTaskbar=replace;
         }
-        if(first||((prior^next)&(DockFeature.ShowNativeTaskbar|DockFeature.Dock))!=0)nativeMonitor=System.Drawing.Rectangle.Empty;
+        if(first||((prior^next)&(DockFeature.ShowNativeTaskbar|DockFeature.Dock|DockFeature.FollowNativeTaskbarSetting))!=0){
+            nativeMonitor=System.Drawing.Rectangle.Empty;
+            idleTaskbarSince.Reset();
+        }
         UpdateBottomBoundary();
         bool islandNotices=Enabled(DockFeature.IslandNotifications)&&Enabled(DockFeature.Island);
         if(banners!=null&&((top&&status==null)||(!top&&(status!=null||!islandNotices)))){
@@ -583,18 +611,18 @@ internal sealed partial class Dock : Window {
         if(!preview&&(top||islandNotices)){
             if(banners==null)banners=new MessageBanners((Window)status??island,!Enabled(DockFeature.HideNotificationDetails),islandNotices?island:null);
             else banners.SetIsland(islandNotices?island:null);
+            banners.ActivityTarget=island;
         }
         if(dock){
             if(!IsVisible)Show();
             if(desktopLayout!=null&&(first||(prior&DockFeature.Dock)==0))desktopLayout.Refresh(true);
             if((barAreaChange||taskbarChange)&&desktopLayout!=null)desktopLayout.AfterBarChange();
-            lensTimer.Start();
             if(recoveryIcon!=null){recoveryIcon.Dispose();recoveryIcon=null;}
         }else{
             CloseLauncher();if(overview!=null)overview.Close();if(hoverPreview!=null)hoverPreview.Dismiss();
             if(desktopIcons!=null)desktopIcons.RestoreVisibility();
             if(desktopLayout!=null&&(first||(prior&DockFeature.Dock)!=0))desktopLayout.Suspend();
-            lensTimer.Stop();lens.Source=null;rimBuffer=new LiquidGlass.RimBuffer();StopAnimation();Hide();
+            StopAnimation();Hide();
             if(recoveryIcon==null){
                 var menu=new System.Windows.Forms.ContextMenuStrip();menu.Items.Add("设置",null,(s,e)=>ShowSettings());menu.Items.Add("退出 Chino Docker design",null,(s,e)=>Close());
                 recoveryIcon=new System.Windows.Forms.NotifyIcon{Text="Chino Docker design 设置",Icon=appIcon.Value,ContextMenuStrip=menu,Visible=true};
@@ -629,17 +657,14 @@ internal sealed partial class Dock : Window {
         if(closing)return;
         if(settingsWindow==null){
             settingsWindow=new DockSettings(features,f=>ApplyFeatures(f),DockStartup.Current,Close);
+            settingsWindow.ShowIslandOptions=()=>{if(island!=null)island.Navigate("prefs");};
             settingsWindow.Closed+=(s,e)=>settingsWindow=null;
         }
         settingsWindow.Show();settingsWindow.WindowState=WindowState.Normal;settingsWindow.Activate();
         Desktop.SetForegroundWindow(new WindowInteropHelper(settingsWindow).Handle);
     }
-    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd,int index,int value);
-    void AdjustVolume(int key){
-        if(closing){DesktopIcons.NativeVolumeKey(key);return;}
-        bool muted;int level;
-        try{level=AudioStatus.Adjust(key,out muted);}
-        catch(COMException){DesktopIcons.NativeVolumeKey(key);return;}
+    void ShowHardwareVolume(int level,bool muted,bool announce){
+        if(closing||island!=null&&island.IslandVolume&&island.Top>=0)return;
         if(volumeHud==null){
             volumeHud=new VolumeHud(this,PanelGlass.DockTint);
             volumeHud.Closed+=(s,e)=>volumeHud=null;
@@ -730,8 +755,6 @@ internal sealed partial class Dock : Window {
     }
     [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h,uint flags);
-    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
-    [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h,bool altTab);
     readonly HashSet<IntPtr> pendingWindowActions=new HashSet<IntPtr>();
     void CloseAppWindow(IntPtr handle,int expectedPid){
         int pid;
@@ -765,11 +788,21 @@ internal sealed partial class Dock : Window {
             await System.Threading.Tasks.Task.Delay(50);
         if(denied&&Desktop.IsWindowVisible(h)&&!Desktop.IsIconic(h))RequestWindowAction(h,"minimize",pid);
     }
+    static bool CanActivatePopup(IntPtr h){
+        return h!=IntPtr.Zero&&Desktop.IsWindowEnabled(h)&&Desktop.IsWindowVisible(h)&&!Desktop.IsIconic(h)&&
+            (Desktop.GetWindowLong(h,-20)&0x08000000)==0;
+    }
+    static IntPtr ActivationTarget(IntPtr selected){
+        if(Desktop.IsWindowEnabled(selected))return selected;
+        var popup=GetLastActivePopup(selected);
+        if(CanActivatePopup(popup))return popup;
+        popup=Desktop.GetWindow(selected,6); // GW_ENABLEDPOPUP
+        return CanActivatePopup(popup)?popup:IntPtr.Zero;
+    }
     static void ActivateWindow(IntPtr h) {
         if(!Desktop.IsWindowVisible(h)||Desktop.IsIconic(h))return;
-        var popup=GetLastActivePopup(h);
-        if(!IsWindowEnabled(h)&&popup!=IntPtr.Zero&&Desktop.IsWindowVisible(popup))h=popup;
-        if(!Desktop.SetForegroundWindow(h))SwitchToThisWindow(h,true);
+        var target=ActivationTarget(h);
+        if(target!=IntPtr.Zero)Desktop.SetForegroundWindow(target);
     }
     bool ReturnToCall(string app){
         var hidden=hiddenMinimized.Values.FirstOrDefault(w=>!Desktop.IsWindowVisible(w.Handle)&&IsLive(w)&&
@@ -778,53 +811,60 @@ internal sealed partial class Dock : Window {
         if(call==IntPtr.Zero)return false;
         EndLaunch(opening);
         if(hoverPreview!=null)hoverPreview.Dismiss();
-        if(windowEvents!=null)windowEvents.PrepareCallRestore(call);
+        if(windowEvents!=null)windowEvents.PrepareActivation(call);
         RestoreAndRaise(call,++selection);
         return true;
     }
-    async void FocusWindow(IntPtr h,System.Drawing.Point? origin=null) {
+    void FocusWindow(IntPtr h,System.Drawing.Point? origin=null) {
         int request=++selection;
-        var original=Desktop.GetForegroundWindow();
-        Func<bool> current=()=>{
-            var front=Desktop.GetForegroundWindow();
-            return request==selection&&!closing&&(front==original||front==h||GetAncestor(front,3)==h);
-        };
+        if(Desktop.IsWindowVisible(h)&&!Desktop.IsIconic(h)){
+            h=ActivationTarget(h);
+            if(h==IntPtr.Zero)return;
+        }
         Action activate=()=>{if(request==selection&&!closing)RestoreAndRaise(h,request);};
-        if(windowEvents==null||FullscreenSession.NativePresentation(h))activate();
-        else if(!Desktop.IsWindowVisible(h))windowEvents.Restore(h,activate);
-        else if(!Desktop.IsIconic(h) && Desktop.GetForegroundWindow()!=h && IsCovered(h))
-            await windowEvents.Opened(h,current,activate,origin);
-        else windowEvents.Restore(h,activate);
+        if(windowEvents==null||FullscreenSession.UseNativeSwitch(h)){activate();return;}
+        if(Desktop.IsWindowVisible(h)&&!Desktop.IsIconic(h)&&Desktop.GetForegroundWindow()==h&&!IsCovered(h)){
+            windowEvents.PrepareActivation(h);activate();return;
+        }
+        windowEvents.SwitchVisible(h,origin??MinimizeTarget(h,false),new WindowInteropHelper(this).Handle,
+            ()=>request==selection&&!closing,activate);
     }
     static bool IsCovered(IntPtr h){
-        Desktop.Rect r;if(!Desktop.GetWindowRect(h,out r))return false;
-        var hit=GetAncestor(WindowFromPoint(new System.Drawing.Point((r.Left+r.Right)/2,(r.Top+r.Bottom)/2)),2);
-        return hit!=IntPtr.Zero && GetAncestor(hit,3)!=GetAncestor(h,3);
+        return !WindowSwitchAnimation.HasExposedArea(h);
     }
     async void RestoreAndRaise(IntPtr h,int request){
         if(closing||request!=selection)return;
         int pid;uint thread=Desktop.GetWindowThreadProcessId(h,out pid);
-        if(thread==0)return;
-        if((Desktop.IsIconic(h)||!Desktop.IsWindowVisible(h))&&WindowIdentity.AcceptsWindowCommands(h)){
-            // Send exactly one restore. Activating an iconic window can itself trigger a restore.
-            Desktop.ShowWindowAsync(h,9);
-            for(int i=0;i<18 && (Desktop.IsIconic(h)||!Desktop.IsWindowVisible(h))&&selection==request;i++)
-                await System.Threading.Tasks.Task.Delay(12);
-        }
-        int current;
-        if(selection!=request||closing||Desktop.GetWindowThreadProcessId(h,out current)!=thread||current!=pid)return;
+        if(thread==0||LaunchTransition.IsCloudMusicConsole(h,pid))return;
         if(Desktop.IsIconic(h)||!Desktop.IsWindowVisible(h)){
-            SwitchToThisWindow(h,true);
-            await System.Threading.Tasks.Task.Delay(120);
+            var previousForeground=Desktop.GetForegroundWindow();
+            // SW_RESTORE honors the minimized window's saved placement. A hidden
+            // window can be shown in its current placement without restoring it.
+            Desktop.ShowWindowAsync(h,Desktop.IsIconic(h)?9:5);
+            // A busy GUI thread may not process SW_RESTORE for hundreds of ms.
+            // Keep the same request alive as the animation without posting a
+            // second restore or stealing focus back after a different selection.
+            var restoreClock=Stopwatch.StartNew();
+            int current;
+            int waitMs=WindowIdentity.AcceptsWindowCommands(h)?WindowSwitchAnimation.RestoreBudgetMs:216;
+            while(Desktop.IsIconic(h)||!Desktop.IsWindowVisible(h)){
+                var front=Desktop.GetForegroundWindow();
+                if(closing||request!=selection||Desktop.GetWindowThreadProcessId(h,out current)!=thread||current!=pid||
+                   (front!=IntPtr.Zero&&front!=previousForeground&&front!=h))return;
+                if(restoreClock.ElapsedMilliseconds>=waitMs)break;
+                await System.Threading.Tasks.Task.Delay(12);
+            }
             if(selection!=request||closing||Desktop.GetWindowThreadProcessId(h,out current)!=thread||current!=pid)return;
-            if(selection==request&&!closing&&(Desktop.IsIconic(h)||!Desktop.IsWindowVisible(h))&&!WindowIdentity.AcceptsWindowCommands(h)){
-                if(!PostMessage(h,0x112,new IntPtr(0xf120),IntPtr.Zero)&&Marshal.GetLastWin32Error()==5)
+            var foreground=Desktop.GetForegroundWindow();
+            if(foreground!=IntPtr.Zero&&foreground!=previousForeground&&foreground!=h)return;
+            if(Desktop.IsIconic(h)||!Desktop.IsWindowVisible(h)){
+                if(!WindowIdentity.AcceptsWindowCommands(h)&&!PostMessage(h,0x112,new IntPtr(0xf120),IntPtr.Zero)&&Marshal.GetLastWin32Error()==5)
                     RequestWindowAction(h,"restore",pid);
                 return;
             }
         }
-        if(status!=null&&status.TabletActive&&!IsZoomed(h)&&(Desktop.GetWindowLong(h,-16)&0x10000)!=0
-            &&GetAncestor(h,3)==h&&WindowIdentity.AcceptsWindowCommands(h)&&!FullscreenSession.NativePresentation(h))
+        if(status!=null&&status.TabletActive&&!Desktop.IsZoomed(h)&&(Desktop.GetWindowLong(h,-16)&0x10000)!=0
+            &&Desktop.GetAncestor(h,3)==h&&WindowIdentity.AcceptsWindowCommands(h)&&!FullscreenSession.NativePresentation(h))
             Desktop.ShowWindowAsync(h,3);
         ActivateWindow(h);
     }
@@ -846,8 +886,9 @@ internal sealed partial class Dock : Window {
                 var cls=new StringBuilder(80);Desktop.GetClassName(h,cls,cls.Capacity);
                 if(cls.ToString()=="WorkerW"||cls.ToString()=="Progman"||cls.ToString().StartsWith("Shell_",StringComparison.Ordinal))return true;
             }
-            if(title.ToString()=="Program Manager"||IsDwmNotification(h,title.ToString()))return true;
-            var item=new Entry(title.ToString(),"\uE737","#7F91AB","#48536A",()=>FocusWindow(h)); item.Handle=h;item.ProcessId=pid;
+            string caption=title.ToString();
+            if(caption=="Program Manager"||IsDwmNotification(h,caption)||LaunchTransition.IsCloudMusicConsole(h,pid))return true;
+            var item=new Entry(caption,"\uE737","#7F91AB","#48536A",()=>FocusWindow(h)); item.Handle=h;item.ProcessId=pid;
             item.Path=WindowIdentity.Executable(h,pid);
             string name=System.IO.Path.GetFileNameWithoutExtension(item.Path);
             if(Same(name,"SearchHost")||Same(name,"StartMenuExperienceHost")||Same(name,"ShellHost")||Same(name,"ShellExperienceHost"))return true;
@@ -857,12 +898,8 @@ internal sealed partial class Dock : Window {
         },IntPtr.Zero);
         return zOrder?result:result.OrderBy(x=>x.Handle.ToInt64()).ToList();
     }
-    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
-    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(System.Drawing.Point point);
-    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
-    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int cx,int cy,uint flags);
     static void RaiseOverlay(Window window){
-        SetWindowPos(new WindowInteropHelper(window).Handle,new IntPtr(-1),0,0,0,0,0x213);
+        Desktop.SetWindowPos(new WindowInteropHelper(window).Handle,new IntPtr(-1),0,0,0,0,0x213);
     }
     bool LargeApplication(){
         var h=Desktop.GetForegroundWindow();if(h==IntPtr.Zero)return maximized;
@@ -877,7 +914,10 @@ internal sealed partial class Dock : Window {
         var cls=new StringBuilder(80);Desktop.GetClassName(h,cls,80);
         if(new[]{"Progman","WorkerW","Shell_TrayWnd","Shell_SecondaryTrayWnd","TopLevelWindowForOverflowXamlIsland"}.Contains(cls.ToString()))return false;
         var screen=System.Windows.Forms.Screen.FromHandle(h);if(!screen.Primary)return false;
-        if(IsZoomed(h))return true;
+        return FillsWorkArea(h,screen);
+    }
+    static bool FillsWorkArea(IntPtr h,System.Windows.Forms.Screen screen){
+        if(Desktop.IsZoomed(h))return true;
         Desktop.Rect r;if(!Desktop.GetWindowRect(h,out r))return false;
         var work=screen.WorkingArea;return (r.Left<=work.Left+2 && r.Top<=work.Top+2 && r.Right>=work.Right-2 && r.Bottom>=work.Bottom-2)||DesktopIcons.Fullscreen(h);
     }
@@ -946,12 +986,12 @@ internal sealed partial class Dock : Window {
     readonly DockShelfOverlap statusOverlap=new DockShelfOverlap();
     void UpdateBar(bool large,bool coversTop,bool fullscreen,System.Drawing.Point mouse,System.Drawing.Rectangle screen){
         if(status==null){
-            if(island!=null){island.BeginAnimation(Window.TopProperty,null);island.Top=3;island.Topmost=island.ShowingNotice&&!fullscreen||large&&!coversTop;}
+            if(island!=null){island.BeginAnimation(Window.TopProperty,null);island.Top=3;island.Topmost=island.NeedsAttention&&!fullscreen||large&&!coversTop;}
             barHidden=false;return;
         }
         status.UpdateTabletBar();
         if(status.IsEmbedded){
-            if(island!=null)island.Topmost=!fullscreen&&(!coversTop||island.ShowingNotice);
+            if(island!=null)island.Topmost=!fullscreen&&(!coversTop||island.NeedsAttention);
             return;
         }
         bool auto=Enabled(DockFeature.AutoHideBar),match=Enabled(DockFeature.MatchCaption);
@@ -973,7 +1013,7 @@ internal sealed partial class Dock : Window {
             if(auto&&!filled)filled=statusOverlap.Occupied(Desktop.GetForegroundWindow(),ownPid,zone,
                 System.Windows.Forms.Screen.PrimaryScreen);
         }
-        bool notice=island!=null&&island.ShowingNotice&&!fullscreen;
+        bool notice=island!=null&&island.NeedsAttention&&!fullscreen;
         if(edge||status.IsMouseOver||status.PanelOpen||launcher!=null||!BottomBar&&((island!=null&&island.IsMouseOver)||notice))keepBarUntil=now.AddMilliseconds(350);
         bool tabletBar=status.TabletActive&&!fullscreen;
         bool hide=!tabletBar&&auto&&filled&&now>=keepBarUntil;
@@ -988,7 +1028,7 @@ internal sealed partial class Dock : Window {
         if(status.Topmost!=onTop)status.Topmost=onTop;
         bool islandAbove=BottomBar?(notice||!fullscreen&&!coversTop):(onTop||notice);
         if(island!=null&&island.Topmost!=islandAbove)island.Topmost=islandAbove;
-        if(auto&&filled&&edge&&!hide&&GetAncestor(WindowFromPoint(mouse),2)!=new WindowInteropHelper(status).Handle){
+        if(auto&&filled&&edge&&!hide&&Desktop.GetAncestor(Desktop.WindowFromPoint(mouse),2)!=new WindowInteropHelper(status).Handle){
             RaiseOverlay(status);if(!BottomBar&&island!=null)RaiseOverlay(island);
         }
         status.PaintBar(match&&filled?captionTint:(auto&&filled||coversTop)?lastTint:null);
@@ -1007,7 +1047,7 @@ internal sealed partial class Dock : Window {
         if(window.IsHitTestVisible==yield)window.IsHitTestVisible=!yield;
     }
     IntPtr fullscreenWindow;
-    IntPtr edgeTaskbar,edgeForeground;
+    readonly NativeTaskbarHover nativeTaskbarHover=new NativeTaskbarHover();
     bool atBottomEdge,previouslyObstructed;
     readonly DockShelfOverlap shelfOverlap=new DockShelfOverlap();
     System.Drawing.Rectangle RestingShelfBounds(){
@@ -1029,7 +1069,7 @@ internal sealed partial class Dock : Window {
         var foreground=Desktop.GetForegroundWindow();
         if(!preview){
             DesktopIcons.RefreshGameState(foreground);FullscreenSession.Observe(foreground);
-            if(BlockFullscreenGame(foreground))return;
+            if(BlockFullscreenGame(foreground)){ReleaseIdleTaskbar();return;}
         }
         if(windowEvents!=null)windowEvents.CheckProtectedWindow();
         if(upperEdge!=null)upperEdge.Align();
@@ -1043,12 +1083,13 @@ internal sealed partial class Dock : Window {
         bool coversTop=large && overview==null && WindowFrame.DisplayBounds(lastApplication).Top <
             screen.Top+34*VisualTreeHelper.GetDpi(this).DpiScaleY-2;
         var fullscreen=large&&DesktopIcons.Fullscreen(foreground)?foreground:IntPtr.Zero;
-        bool physicalEdge=!preview&&!replacesTaskbar&&Enabled(DockFeature.Dock)&&Enabled(DockFeature.ShowNativeTaskbar)&&
-            DockShelfOverlap.AtBottomEdge(mouse,screen)&&!FullscreenSession.NativePresentation(foreground);
-        var taskbar=physicalEdge?ScreenEdge.PrimaryTaskbar():IntPtr.Zero;
-        if(taskbar!=IntPtr.Zero&&(taskbar!=edgeTaskbar||foreground!=edgeForeground))
-            ScreenEdge.RevealNativeTaskbarAtEdge(taskbar,screen,mouse);
-        edgeTaskbar=taskbar;edgeForeground=foreground;
+        if(!preview){
+            bool coexist=!replacesTaskbar&&Enabled(DockFeature.Dock)&&Enabled(DockFeature.ShowNativeTaskbar);
+            var tray=coexist?ScreenEdge.PrimaryTaskbar():IntPtr.Zero;
+            if(guardReady&&coexist&&DockSettings.NativeTaskbarAutoHide(features))CheckIdleTaskbar(tray,foreground,screen,mouse,readNativeAutoHide);
+            nativeTaskbarHover.Track(tray,foreground,screen,mouse,coexist&&
+                DockShelfOverlap.AtBottomEdge(mouse,screen)&&FullscreenSession.AllowsTaskbarReveal(foreground),Environment.TickCount);
+        }
         UpdateBar(large,coversTop,fullscreen!=IntPtr.Zero,mouse,screen);
         UpdateBottomContrast(lastApplication);
         // An app can enforce its own bounds or run at a higher integrity level.
@@ -1060,8 +1101,8 @@ internal sealed partial class Dock : Window {
             launcher==null&&(status==null||!status.PanelOpen);
         if(status!=null&&!status.IsEmbedded)YieldBarWindow(status,yieldBar);
         if(island!=null)YieldBarWindow(island,BottomBar?(fullscreen!=IntPtr.Zero&&FullscreenSession.NativePresentation(foreground)||
-            !island.ShowingNotice&&ScreenEdge.OverlapsUnreservedBar(foreground,new WindowInteropHelper(island).Handle)):
-            yieldBar&&(fullscreen!=IntPtr.Zero||!island.ShowingNotice));
+            !island.NeedsAttention&&ScreenEdge.OverlapsUnreservedBar(foreground,new WindowInteropHelper(island).Handle)):
+            yieldBar&&(fullscreen!=IntPtr.Zero||!island.NeedsAttention));
         if(!Enabled(DockFeature.Dock)||status!=null&&status.CenterOpen)return;
         var restingShelf=RestingShelfBounds();
         bool obstructed=!large&&!restingShelf.IsEmpty&&shelfOverlap.Occupied(foreground,ownPid,restingShelf,
@@ -1082,7 +1123,7 @@ internal sealed partial class Dock : Window {
             // Reassert its position only on an explicit reach into the bottom shelf.
             var midpoint=PointToScreen(new Point(ActualWidth/2,Height-26));
             int probeX=mouse.X>=restingShelf.Left&&mouse.X<restingShelf.Right?mouse.X:(int)midpoint.X;
-            if(GetAncestor(WindowFromPoint(new System.Drawing.Point(probeX,(int)midpoint.Y)),2)!=new WindowInteropHelper(this).Handle)
+            if(Desktop.GetAncestor(Desktop.WindowFromPoint(new System.Drawing.Point(probeX,(int)midpoint.Y)),2)!=new WindowInteropHelper(this).Handle)
                 RaiseOverlay(this);
         }
         if(hoverPreview!=null){
@@ -1094,34 +1135,16 @@ internal sealed partial class Dock : Window {
         }
         if(DateTime.UtcNow>=keepDockUntil&&!enteringFullscreen&&!enteringOverlap&&!dockHidden&&(IsMouseOver||hoverPreview!=null&&hoverPreview.Open||
             autoHideDock&&(restingShelf.Contains(mouse)||PointerOnNativeTaskbar(mouse,screen,restingShelf)||
-                GetAncestor(WindowFromPoint(mouse),2)==new WindowInteropHelper(this).Handle)))
+                Desktop.GetAncestor(Desktop.WindowFromPoint(mouse),2)==new WindowInteropHelper(this).Handle)))
             keepDockUntil=DateTime.UtcNow.AddMilliseconds(220);
         bool statusBusy=status!=null&&(status.IsEmbedded?status.PanelOpen:status.UsingNativeTray);
         bool hide=(status!=null&&status.Keyboard!=null&&status.Keyboard.Visible)||autoHideDock && pressedTile==null && overview==null && launcher==null && !statusBusy && !menuOpen && !(ContextMenu!=null&&ContextMenu.IsOpen) && DateTime.UtcNow>=keepDockUntil;
         if(hide==dockHidden)return;
         dockHidden=hide;
         if(!hide&&autoHideDock)RaiseOverlay(this);
+        if(!hide&&status!=null&&status.IsEmbedded)UpdateBottomContrast(lastApplication);
         edgeSlide.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(edgeSlide.Y,hide?Height+8:0,
             TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?230:0)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseInOut}});
-    }
-    async void RefreshLens(){
-        if(sampling||closing||opening!=null||dockHidden||!IsVisible||baseWidth<1||!shelf.IsLoaded)return;
-        var source=PresentationSource.FromVisual(shelf);if(source==null)return;
-        var dpi=source.CompositionTarget.TransformToDevice;
-        int w=(int)Math.Round(baseWidth*dpi.M11),h=(int)Math.Round(shelf.Height*dpi.M22);
-        var origin=PointToScreen(new Point((ActualWidth-baseWidth)/2,Height-80));
-        sampling=true;
-        try{
-            var buffer=rimBuffer;
-            var pixels=await System.Threading.Tasks.Task.Run(()=>LiquidGlass.Sample((int)origin.X,(int)origin.Y,w,h,buffer));
-            if(!closing&&buffer==rimBuffer&&pixels!=null&&Math.Abs(baseWidth*dpi.M11-w)<1){
-                var target=lens.Source as WriteableBitmap;
-                if(target==null||target.PixelWidth!=w||target.PixelHeight!=h)
-                    target=new WriteableBitmap(w,h,96,96,PixelFormats.Pbgra32,null);
-                target.WritePixels(new Int32Rect(0,0,w,h),pixels,4*w,0);
-                if(lens.Source!=target)lens.Source=target;
-            }
-        }catch(System.ComponentModel.Win32Exception){}catch(ArgumentException){}finally{sampling=false;}
     }
     static string Identity(Entry e){
         if(e.FixedId!=null)return "item/"+e.FixedId;
@@ -1144,7 +1167,7 @@ internal sealed partial class Dock : Window {
         return tile!=null&&tile.IsLoaded?(System.Drawing.Point?)TileCenter(tile):null;
     }
     void RememberMinimized(IntPtr h){
-        int pid;if(Desktop.GetWindowThreadProcessId(h,out pid)==0||hiddenMinimized.ContainsKey(h))return;
+        int pid;if(Desktop.GetWindowThreadProcessId(h,out pid)==0||hiddenMinimized.ContainsKey(h)||LaunchTransition.IsCloudMusicConsole(h,pid))return;
         var title=new StringBuilder(256);Desktop.GetWindowText(h,title,title.Capacity);
         if(title.Length==0||IsDwmNotification(h,title.ToString()))return;
         hiddenMinimized[h]=new Entry(title.ToString(),"\uE737","#7F91AB","#48536A",()=>FocusWindow(h)){
@@ -1161,18 +1184,6 @@ internal sealed partial class Dock : Window {
             (Desktop.IsWindowVisible(item.Handle)||Desktop.IsIconic(item.Handle)||hiddenMinimized.ContainsKey(item.Handle))&&(hiddenMinimized.ContainsKey(item.Handle)||Desktop.IsIconic(item.Handle)||item.LaunchPath==null||MonitorFromWindow(item.Handle,0)!=IntPtr.Zero)&&
             (Desktop.DwmGetWindowAttribute(item.Handle,14,out cloaked,4)!=0||cloaked==0);
     }
-    async void RestorePinned(Entry item,System.Drawing.Point origin,int captureMs=5000){
-        int request=++selection;
-        if(windowEvents==null||!DockSettings.AnimationsEnabled||FullscreenSession.NativePresentation(item.Handle)){RestoreAndRaise(item.Handle,request);return;}
-        windowEvents.Cancel();
-        var stage=new LaunchTransition(item.LaunchPath,origin,new HashSet<IntPtr>(),w=>w==item.Handle,mayStage:guardReady,requireUnshown:true);
-        TrackLaunch(stage,item.Handle);
-        try{
-            if(Desktop.IsWindowVisible(item.Handle))stage.WindowShown(item.Handle);else stage.PrepareHidden(item.Handle);
-            Action activate=()=>RestoreAndRaise(item.Handle,request);
-            await stage.Expand(item.Handle,()=>{int pid;return request==selection&&!closing&&Desktop.GetWindowThreadProcessId(item.Handle,out pid)!=0&&pid==item.ProcessId;},activate,captureMs,windowEvents.Frame(item.Handle));}
-        finally{EndLaunch(stage);}
-    }
     static void Glide(Animatable target,DependencyProperty property,double from,double to){
         target.AnimateAtDisplayRate(property,new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?330:0)){
             EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
@@ -1181,8 +1192,12 @@ internal sealed partial class Dock : Window {
         if(refreshing||closing)return;
         refreshing=true;
         try{
-        if(replacesTaskbar){
-            if(status!=null&&status.TabletActive)ShellBars.ReplaceTaskbar(true);else ShellBars.Native(false);
+        if(guardReady&&Enabled(DockFeature.Dock)){
+            var tray=ScreenEdge.PrimaryTaskbar();
+            if(tray!=configuredTaskbar||replacesTaskbar&&status!=null&&status.TabletActive){
+                configuredTaskbar=tray;
+                ShellBars.SetTaskbarMode(replacesTaskbar,DockSettings.NativeTaskbarAutoHide(features));
+            }else if(replacesTaskbar)ShellBars.Native(false);
         }
         if(menuOpen)return;
         if((island!=null||Enabled(DockFeature.Dock)||status!=null) && tintTicks++%12==0 && opening==null){
@@ -1320,7 +1335,7 @@ internal sealed partial class Dock : Window {
                 slot.AnimateAtDisplayRate(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?230:0)));
             }
         }
-        StartAnimation();RefreshLens();
+        StartAnimation();
         ContextMenu=DockMenu();
         }finally{refreshing=false;}
     }
@@ -1501,19 +1516,18 @@ internal sealed partial class Dock : Window {
             hoverPreview.ShowGroup(slot,item.Members,slot.PreviewIcon);return;
         }
         bool live=IsLive(item);
-        if(live&&(front==item.Handle||GetAncestor(front,3)==item.Handle)&&!Desktop.IsIconic(item.Handle)){
+        if(live&&front==item.Handle&&Desktop.IsWindowEnabled(item.Handle)&&!Desktop.IsIconic(item.Handle)&&!IsCovered(item.Handle)){
             selection++;
             MinimizeFromDock(item.Handle);
-        }else if((qq||wx)&&(!live||item.LaunchPath!=null))Launch(item.LaunchPath??item.Path,"",origin);
-        else if(item.LaunchPath!=null&&!live)Launch(item.LaunchPath,"",origin);
-        else if(live&&item.LaunchPath!=null&&Desktop.IsIconic(item.Handle)&&WindowIdentity.AcceptsWindowCommands(item.Handle))
-            RestorePinned(item,origin);
-        else if(live&&(Desktop.IsIconic(item.Handle)||!Desktop.IsWindowVisible(item.Handle))&&windowEvents!=null&&WindowIdentity.AcceptsWindowCommands(item.Handle)){
-            var cached=windowEvents.Frame(item.Handle);
-            if(cached==null||cached.Texture!=cached.Bounds.Size)RestorePinned(item,origin);
-            else item.Open();
+        }else if(live&&Desktop.IsIconic(item.Handle)){
+            FocusWindow(item.Handle,origin);
+        }else if((qq||wx)&&(!live||item.LaunchPath!=null)){
+            if(live&&Desktop.IsWindowVisible(item.Handle))
+                FocusWindow(item.Handle,origin);
+            else Launch(item.LaunchPath??item.Path,"",origin);
         }
-        else if(live&&item.LaunchPath!=null)FocusWindow(item.Handle,origin);
+        else if(item.LaunchPath!=null&&!live)Launch(item.LaunchPath,"",origin);
+        else if(live&&(item.LaunchPath!=null||!Desktop.IsWindowVisible(item.Handle)))FocusWindow(item.Handle,origin);
         else if(live||item.Handle==IntPtr.Zero)item.Open();
     }
     void StartAnimation(){
@@ -1785,7 +1799,7 @@ internal sealed partial class Dock : Window {
             activeDockMenu=menu;
             if(hoverPreview!=null)hoverPreview.Dismiss();
             var source=PresentationSource.FromVisual(menu) as HwndSource;
-            if(source!=null)SetWindowPos(source.Handle,new IntPtr(-1),0,0,0,0,0x13);
+            if(source!=null)Desktop.SetWindowPos(source.Handle,new IntPtr(-1),0,0,0,0,0x13);
             menu.Focus();
         };
         menu.Closed+=(s,e)=>{if(activeDockMenu==menu)activeDockMenu=null;};
@@ -1841,7 +1855,7 @@ internal sealed partial class Dock : Window {
         WindowSettingChanged(new IntPtr(0xffff),0x1A,IntPtr.Zero,setting,2,100,out ignored);
     }
     static bool DesktopReady(){
-        return DesktopShell()!=IntPtr.Zero&&FindWindow("Shell_TrayWnd",null)!=IntPtr.Zero&&DockRecovery.ExplorerReady();
+        return DesktopShell()!=IntPtr.Zero&&Desktop.FindWindow("Shell_TrayWnd",null)!=IntPtr.Zero&&DockRecovery.ExplorerReady();
     }
     internal static int RunAtLogon(Application app,Window main,Func<bool> ready){
         if(ready())return app.Run(main);
@@ -1909,6 +1923,7 @@ internal sealed partial class Dock : Window {
             DisplayAnimation.Initialize();
             var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
             if(!preview)app.DispatcherUnhandledException+=(s,e)=>{RunLog.Error("dispatcher.unhandled",e.Exception);RunLog.Flush();};
+            GlassScroll.Apply(app.Resources,false);
             var dock=new Dock(preview);app.MainWindow=dock;
             if(preview){var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};timer.Tick+=(s,e)=>{
                 timer.Stop();dock.Animate();dock.OpenLauncher();dock.launcher.UpdateLayout();

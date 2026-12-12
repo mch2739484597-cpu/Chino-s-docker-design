@@ -18,20 +18,25 @@ binary_version = re.search(r"^VersionInfoVersion=(.+)$", (work / "LumaDock.iss")
 tag_version = version if binary_version == version + ".0" else binary_version
 beta = "--beta" in sys.argv[1:]
 if beta:
-    out = out / f"v{version}-beta"
+    beta_version = re.search(r"^VersionInfoProductTextVersion=(.+)$", (work / "LumaDock.iss").read_text(encoding="utf-8-sig"), re.M)[1].strip()
+    if not re.fullmatch(re.escape(version) + r"-beta(?:[.]\d+)?",beta_version):
+        raise ValueError("Expected a matching beta version")
+    out = out / f"v{beta_version}"
     out.mkdir(parents=True, exist_ok=True)
-    target = out / f"Chino Docker design-{version}-beta-source.zip"
-if not beta and descriptor["tag_name"] != f"v{tag_version}":
+    target = out / f"Chino Docker design-{beta_version}-source.zip"
+if not beta and (not windows.is_file() or descriptor["tag_name"] != f"v{tag_version}" or descriptor["draft"] or descriptor["prerelease"]):
     raise ValueError("Build the matching Windows ZIP with work/package-release.ps1 first")
-if not beta and windows.exists():
+if not beta:
     asset, = descriptor["assets"]
-    if asset["size"] != windows.stat().st_size or asset["digest"] != "sha256:" + hashlib.sha256(windows.read_bytes()).hexdigest():
+    if (asset["name"] != windows.name.replace(" ", ".") or asset["size"] != windows.stat().st_size or
+            asset["digest"] != "sha256:" + hashlib.sha256(windows.read_bytes()).hexdigest()):
         raise ValueError("The tagged update manifest and Windows ZIP do not match")
 patterns = [
-    ".gitignore", "LICENSE", "README.md", "THIRD-PARTY-NOTICES.md", "licenses/*", "updates/release.json",
+    ".gitignore", "LICENSE", "README.md", "Release-notes.md", "docs/使用说明.md", "docs/网易云音乐联动说明.md", "THIRD-PARTY-NOTICES.md", "licenses/*", "updates/release.json",
     "work/*.cs", "work/*.cpp", "work/*.hlsl", "work/*.xaml", "work/Desktop.manifest",
-    "work/BrandMarks.xml", "work/Chino Docker design.ico", "work/LumaDock.iss",
-    "work/build.ps1", "work/build-genie.ps1", "work/package-release.ps1", "work/package-source.py",
+    "work/BrandMarks.xml", "work/Chino Docker design.ico", "work/LumaDock.iss", "work/ChinoMusicSetup.iss",
+    "work/build-webchat.ps1", "work/IslandChatPage.js", "work/tests/IslandChatPageTests.js", "work/build.ps1", "work/build-genie.ps1", "work/package-release.ps1", "work/package-source.py",
+    "work/weather/cities.gz", "work/weather/*.py", "work/weather/*.md",
     "work/helper/*.cs", "work/helper/ShortcutBlank.ico", "work/tour/tour*.png",
     "work/tests/*.cs", "work/tests/*.ps1", "work/gesture-check.txt",
     "outputs/Chino Docker design 使用说明.html", "outputs/Chino Docker design 功能导览.html",

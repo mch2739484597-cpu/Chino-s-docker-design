@@ -36,7 +36,6 @@ internal sealed class MinimizeEffect {
     internal readonly IntPtr Window;
     internal MinimizeEffect(IntPtr h,bool restore){Window=h;direction[0]=restore?1:0;}
     internal bool Restoring{get{return Volatile.Read(ref direction[0])==1;}}
-    internal void Reverse(){Interlocked.Exchange(ref direction[0],1);}
     internal void Cancel(){Interlocked.Exchange(ref direction[0],2);}
     internal Task Play(WindowFrame frame,Point dock,Notify prepared,Notify expanded) {
         return Task.Run(()=>{

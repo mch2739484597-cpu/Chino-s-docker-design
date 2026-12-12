@@ -16,78 +16,95 @@ using System.Windows.Media;
 using Forms=System.Windows.Forms;
 
 internal sealed partial class ShellBars : Window {
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
-    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr w,int cmd);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int l,int t,int r,int b);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
     [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr w,IntPtr r);
-    [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr w,IntPtr r,bool redraw);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr w,string name,IntPtr value);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr w,string name);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr w,string name);
     const string Mask="LumaDock.ShellRegion";
     [DllImport("gdi32.dll")] static extern int GetRgnBox(IntPtr r,out Desktop.Rect bounds);
     static void MaskBar(IntPtr w,bool restore){
         if(w==IntPtr.Zero)return;
-        bool owned=GetProp(w,Mask)!=IntPtr.Zero;
-        if(restore){if(owned){
-            IntPtr original=GetProp(w,Mask).ToInt32()==2?CreateRectRgn(GetProp(w,Mask+"L").ToInt32(),GetProp(w,Mask+"T").ToInt32(),GetProp(w,Mask+"R").ToInt32(),GetProp(w,Mask+"B").ToInt32()):IntPtr.Zero;
-            if(SetWindowRgn(w,original,true)==0&&original!=IntPtr.Zero)DeleteObject(original);
-            foreach(string suffix in new[]{"","L","T","R","B"})RemoveProp(w,Mask+suffix);
-        }if(RemoveProp(w,Mask+"Hidden")!=IntPtr.Zero)ShowWindowAsync(w,8);return;}
+        bool owned=Desktop.GetProp(w,Mask)!=IntPtr.Zero;
+        if(restore){
+            if(owned){
+                bool rectangle=Desktop.GetProp(w,Mask).ToInt32()==2;
+                IntPtr original=rectangle?CreateRectRgn(Desktop.GetProp(w,Mask+"L").ToInt32(),Desktop.GetProp(w,Mask+"T").ToInt32(),Desktop.GetProp(w,Mask+"R").ToInt32(),Desktop.GetProp(w,Mask+"B").ToInt32()):IntPtr.Zero;
+                if(rectangle&&original==IntPtr.Zero)return;
+                if(Desktop.SetWindowRgn(w,original,true)==0){if(original!=IntPtr.Zero)DeleteObject(original);return;}
+                foreach(string suffix in new[]{"","L","T","R","B"})Desktop.RemoveProp(w,Mask+suffix);
+            }
+            if(Desktop.GetProp(w,Mask+"Hidden")!=IntPtr.Zero&&Desktop.ShowWindowAsync(w,8))Desktop.RemoveProp(w,Mask+"Hidden");
+            return;
+        }
         IntPtr empty=CreateRectRgn(0,0,0,0);if(empty==IntPtr.Zero)return;
         int kind=GetWindowRgn(w,empty);
         if(!owned&&kind==2){
-            Desktop.Rect b;GetRgnBox(empty,out b);SetProp(w,Mask+"L",new IntPtr(b.Left));SetProp(w,Mask+"T",new IntPtr(b.Top));
-            SetProp(w,Mask+"R",new IntPtr(b.Right));SetProp(w,Mask+"B",new IntPtr(b.Bottom));
+            Desktop.Rect b;
+            if(GetRgnBox(empty,out b)==0||!Desktop.SetProp(w,Mask+"L",new IntPtr(b.Left))||!Desktop.SetProp(w,Mask+"T",new IntPtr(b.Top))||
+               !Desktop.SetProp(w,Mask+"R",new IntPtr(b.Right))||!Desktop.SetProp(w,Mask+"B",new IntPtr(b.Bottom))){DeleteObject(empty);return;}
         }
         if(kind==1 && owned){DeleteObject(empty);return;}
         DeleteObject(empty);
         if(kind==0||kind==2||owned){
             empty=CreateRectRgn(0,0,0,0);
-            if(!owned)SetProp(w,Mask,new IntPtr(kind==2?2:1));
-            if(SetWindowRgn(w,empty,true)!=0)return;
-            DeleteObject(empty);RemoveProp(w,Mask);
+            if(empty==IntPtr.Zero)return;
+            if(!owned&&!Desktop.SetProp(w,Mask,new IntPtr(kind==2?2:1))){DeleteObject(empty);return;}
+            if(Desktop.SetWindowRgn(w,empty,true)!=0)return;
+            DeleteObject(empty);if(!owned)Desktop.RemoveProp(w,Mask);
         }
-        if(Desktop.IsWindowVisible(w)&&SetProp(w,Mask+"Hidden",new IntPtr(1)))ShowWindowAsync(w,0);
+        if(Desktop.IsWindowVisible(w)&&Desktop.SetProp(w,Mask+"Hidden",new IntPtr(1))&&!Desktop.ShowWindowAsync(w,0))Desktop.RemoveProp(w,Mask+"Hidden");
     }
-    [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
     internal static void Shortcut(byte modifier,byte key){
-        keybd_event(modifier,0,0,UIntPtr.Zero);keybd_event(key,0,0,UIntPtr.Zero);
-        keybd_event(key,0,2,UIntPtr.Zero);keybd_event(modifier,0,2,UIntPtr.Zero);
+        Desktop.keybd_event(modifier,0,0,UIntPtr.Zero);Desktop.keybd_event(key,0,0,UIntPtr.Zero);
+        Desktop.keybd_event(key,0,2,UIntPtr.Zero);Desktop.keybd_event(modifier,0,2,UIntPtr.Zero);
     }
     internal static bool StartIsForeground(){return IsStartOrSearch(Desktop.GetForegroundWindow());}
     internal static bool IsStartOrSearch(IntPtr window){
-        int pid;if(Desktop.GetWindowThreadProcessId(window,out pid)==0)return false;
-        try{using(var process=Process.GetProcessById(pid))return process.ProcessName=="StartMenuExperienceHost"||process.ProcessName=="SearchHost";}
-        catch(ArgumentException){return false;}catch(InvalidOperationException){return false;}
+        return IsStartProcess(WindowIdentity.ProcessName(window));
+    }
+    internal static bool IsStartProcess(string name){
+        return name=="StartMenuExperienceHost"||name=="SearchHost";
     }
     internal static void DismissNativeStart(){if(StartIsForeground())MediaKey(0x1b);}
     internal static void Native(bool visible){
-        var w=FindWindow("Shell_TrayWnd",null);
+        var w=Desktop.FindWindow("Shell_TrayWnd",null);
         MaskBar(w,visible);
-        w=IntPtr.Zero;while((w=FindWindowEx(IntPtr.Zero,w,"Shell_SecondaryTrayWnd",null))!=IntPtr.Zero)
+        w=IntPtr.Zero;while((w=Desktop.FindWindowEx(IntPtr.Zero,w,"Shell_SecondaryTrayWnd",null))!=IntPtr.Zero)
             MaskBar(w,visible);
     }
     static EventWaitHandle undoAutoHide;
-    internal static void ReplaceTaskbar(bool enable){
-        if(undoAutoHide==null)return;
-        if(enable){
-            if(!ScreenEdge.NativeAutoHide()){undoAutoHide.Set();ScreenEdge.SetNativeAutoHide(true);}
-            Native(false);
-        }else{
-            Native(true);
-            if(undoAutoHide.WaitOne(0)){ScreenEdge.SetNativeAutoHide(false);undoAutoHide.Reset();}
+    internal static bool HideIdleTaskbar(IntPtr tray){
+        MaskBar(tray,false);
+        return Desktop.GetProp(tray,Mask)!=IntPtr.Zero||Desktop.GetProp(tray,Mask+"Hidden")!=IntPtr.Zero;
+    }
+    internal static bool RevealIdleTaskbar(IntPtr tray){
+        MaskBar(tray,true);
+        return Desktop.GetProp(tray,Mask)==IntPtr.Zero&&Desktop.GetProp(tray,Mask+"Hidden")==IntPtr.Zero;
+    }
+    internal static void ApplyAutoHidePreference(bool requested,EventWaitHandle restore,Func<bool> read,Func<bool,bool> write){
+        if(requested){
+            // Arm recovery before Explorer receives the first change.
+            if(!read()){restore.Set();write(true);}
+        }else if(restore.WaitOne(0)){
+            if(!read()||write(false))restore.Reset();
         }
+    }
+    internal static void SetTaskbarMode(bool replace,bool autoHide){
+        if(undoAutoHide==null)return;
+        if(!replace)Native(true);
+        if(ScreenEdge.PrimaryTaskbar()!=IntPtr.Zero)
+            ApplyAutoHidePreference(autoHide,undoAutoHide,ScreenEdge.NativeAutoHide,ScreenEdge.SetNativeAutoHide);
+        if(replace)Native(false);
     }
     internal static bool Guard(Action lost){
         int pid=Process.GetCurrentProcess().Id;
         undoAutoHide=new EventWaitHandle(false,EventResetMode.ManualReset,"Local\\LumaDock.AutoHide."+pid);
-        return DockRecovery.Start(pid,lost);
+        if(!DockRecovery.Start(pid,lost))return false;
+        WindowOrder.RecoverAbandoned();
+        return true;
     }
     [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr h,int attribute,ref int value,int size);
     internal static void RestoreAfterExit(int pid,bool undo){
+        NativeTaskbarHover.Recover(pid);
         DesktopShortcutArrows.Recover(pid);
         Native(true);
         if(undo)ScreenEdge.SetNativeAutoHide(false);
@@ -95,20 +112,21 @@ internal sealed partial class ShellBars : Window {
             WindowOrder.Release(h,pid);
             LaunchTransition.Recover(h,pid);
             const string tag="LumaDock.GenieRestoreOwner";
-            if(GetProp(h,tag).ToInt64()==pid){
-                int normal=0;if(DwmSetWindowAttribute(h,13,ref normal,4)==0)RemoveProp(h,tag);
+            if(Desktop.GetProp(h,tag).ToInt64()==pid){
+                int normal=0;if(DwmSetWindowAttribute(h,13,ref normal,4)==0)Desktop.RemoveProp(h,tag);
             }
             return true;
         },IntPtr.Zero);
         TrayGlass.Restore(TrayHandle());UnmaskTray(TrayHandle());
         // If the parent exited during a fade or while icons were hidden, reveal Explorer's list.
         var list=DesktopIcons.List();
-        if(list!=IntPtr.Zero && DesktopIcons.RecoverOwned(list,pid))ShowWindowAsync(list,8);
+        if(list!=IntPtr.Zero && DesktopIcons.RecoverOwned(list,pid))Desktop.ShowWindowAsync(list,8);
         string folder=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LumaDock");
         DesktopLayout.RestoreSession(folder);
     }
     readonly StackPanel row=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
     readonly TextBlock power=new TextBlock(),time=new TextBlock(),net=new TextBlock();
+    System.Windows.Documents.Run mergedTime,mergedDate;
     readonly TextBlock bottomWifi=new TextBlock{Opacity=BottomInactiveOpacity,Padding=new Thickness(5,3,5,3),IsHitTestVisible=false,
         VerticalAlignment=VerticalAlignment.Center,ToolTip="Wi-Fi · 查看无线网络"};
     readonly TextBlock audio=new TextBlock(),bluetooth=new TextBlock();
@@ -175,6 +193,7 @@ internal sealed partial class ShellBars : Window {
             dockHost.Children.Remove(barLayout);
         }
         dockHost=host;dockWindow=dock;dockStatusBudget=Double.PositiveInfinity;
+        SetMergedSurface(host!=null);
         if(host==null){
             dockHandle=IntPtr.Zero;
             barLayout.ContextMenu=null;barLayout.Background=null;
@@ -471,7 +490,7 @@ internal sealed partial class ShellBars : Window {
         this.closeLauncher=closeLauncher;
         PanelGlass.DockTintChanged+=OnDockTintChanged;
         TabletComponent.Disabled+=CloseTablet;
-        Closed+=(s,e)=>{TabletComponent.Disabled-=CloseTablet;PanelGlass.DockTintChanged-=OnDockTintChanged;CloseTablet();StopClassicTrayTracking();ReleasePreparation();ClearTrayGlass();};
+        Closed+=(s,e)=>{TabletComponent.Disabled-=CloseTablet;PanelGlass.DockTintChanged-=OnDockTintChanged;CloseTablet();StopTrayTracking();ReleasePreparation();ClearTrayGlass();};
         SourceInitialized+=(s,e)=>{barHandle=new WindowInteropHelper(this).Handle;HwndSource.FromHwnd(barHandle).AddHook(NoActivateOnClick);};
         Title="Chino Docker design 状态栏";Left=0;Top=0;Width=SystemParameters.PrimaryScreenWidth;Height=34;WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;ShowInTaskbar=false;Topmost=false;ShowActivated=false;ResizeMode=ResizeMode.NoResize;
         var layout=barLayout;row.HorizontalAlignment=HorizontalAlignment.Right;layout.Children.Add(row);
@@ -657,7 +676,7 @@ internal sealed partial class ShellBars : Window {
         IntPtr hidden=IntPtr.Zero;
         foreach(string cls in trayClasses){
             var w=IntPtr.Zero;
-            while((w=FindWindowEx(IntPtr.Zero,w,cls,null))!=IntPtr.Zero){
+            while((w=Desktop.FindWindowEx(IntPtr.Zero,w,cls,null))!=IntPtr.Zero){
                 if(Desktop.IsWindowVisible(w))return w;
                 if(hidden==IntPtr.Zero)hidden=w;
             }
@@ -665,6 +684,19 @@ internal sealed partial class ShellBars : Window {
         return hidden;
     }
     static readonly string[] trayClasses={"TopLevelWindowForOverflowXamlIsland","NotifyIconOverflowWindow"};
+    static readonly string[] nativeFlyouts={"TopLevelWindowForOverflowXamlIsland","NotifyIconOverflowWindow","ControlCenterWindow"};
+    internal static bool NativeFlyoutVisible(System.Drawing.Rectangle screen){
+        foreach(string name in nativeFlyouts){
+            IntPtr w=IntPtr.Zero;
+            while((w=Desktop.FindWindowEx(IntPtr.Zero,w,name,null))!=IntPtr.Zero){
+                System.Drawing.Rectangle rect;
+                if(!ScreenEdge.ReadTaskbar(w,out rect))continue;
+                rect=System.Drawing.Rectangle.Intersect(screen,rect);
+                if(rect.Width>2&&rect.Height>2&&ScreenEdge.TaskbarOwnsPoint(w,rect.Left+rect.Width/2,rect.Top+rect.Height/2))return true;
+            }
+        }
+        return false;
+    }
     internal bool UsingNativeTray {get{return trayBusy||wantTray;}}
     static bool IsChevron(AutomationElement element){
         if(element==null)return false;
@@ -683,12 +715,12 @@ internal sealed partial class ShellBars : Window {
     internal static bool SetNativeTray(bool show){
         try{
             if(TrayVisible()==show)return true;
-            var bar=FindWindow("Shell_TrayWnd",null);if(bar==IntPtr.Zero)return false;
+            var bar=Desktop.FindWindow("Shell_TrayWnd",null);if(bar==IntPtr.Zero)return false;
             var root=AutomationElement.FromHandle(bar);
             var focused=AutomationElement.FocusedElement;
             if(focused!=null&&focused.Current.ProcessId==root.Current.ProcessId&&InvokeTrayButton(focused,show))return true;
-            var notify=FindWindowEx(bar,IntPtr.Zero,"TrayNotifyWnd",null);
-            var classic=notify==IntPtr.Zero?IntPtr.Zero:FindWindowEx(notify,IntPtr.Zero,"Button",null);
+            var notify=Desktop.FindWindowEx(bar,IntPtr.Zero,"TrayNotifyWnd",null);
+            var classic=notify==IntPtr.Zero?IntPtr.Zero:Desktop.FindWindowEx(notify,IntPtr.Zero,"Button",null);
             if(classic!=IntPtr.Zero&&InvokeTrayButton(AutomationElement.FromHandle(classic),show))return true;
             var chevron=root.FindFirst(TreeScope.Descendants,new OrCondition(
                 new PropertyCondition(AutomationElement.AutomationIdProperty,"SystemTrayIcon"),
@@ -808,7 +840,7 @@ internal sealed partial class ShellBars : Window {
         if(!powerMenu||AtBottom)Frost.Reveal(win,frame,!AtBottom);
         win.Show();win.Activate();
     }
-    internal static void MediaKey(byte key){keybd_event(key,0,0,UIntPtr.Zero);keybd_event(key,0,2,UIntPtr.Zero);}
+    internal static void MediaKey(byte key){Desktop.keybd_event(key,0,0,UIntPtr.Zero);Desktop.keybd_event(key,0,2,UIntPtr.Zero);}
     void Add(TextBlock label,string tip,Action action){
         label.Background=new SolidColorBrush(Color.FromArgb(1,0,0,0));label.Foreground=Brushes.White;label.FontSize=13;label.Padding=new Thickness(5,3,5,3);label.Cursor=Cursors.Hand;label.ToolTip=tip;label.MouseLeftButtonUp+=(s,e)=>action();row.Children.Add(label);
     }
@@ -817,11 +849,11 @@ internal sealed partial class ShellBars : Window {
         System.Threading.Tasks.Task.Run(delegate{
             var found=new Dictionary<string,AutomationElement>();AutomationElement more=null;
             bool complete=false;
-            try{var root=AutomationElement.FromHandle(FindWindow("Shell_TrayWnd",null));
+            try{var root=AutomationElement.FromHandle(Desktop.FindWindow("Shell_TrayWnd",null));
                 var filter=new OrCondition(new PropertyCondition(AutomationElement.ClassNameProperty,"SystemTray.NormalButton"),
                     new PropertyCondition(AutomationElement.AutomationIdProperty,"NotifyItemIcon"));
-                var taskbar=FindWindow("Shell_TrayWnd",null);
-                var legacy=taskbar==IntPtr.Zero?IntPtr.Zero:FindWindowEx(taskbar,IntPtr.Zero,"TrayNotifyWnd",null);
+                var taskbar=Desktop.FindWindow("Shell_TrayWnd",null);
+                var legacy=taskbar==IntPtr.Zero?IntPtr.Zero:Desktop.FindWindowEx(taskbar,IntPtr.Zero,"TrayNotifyWnd",null);
                 var all=root.FindAll(TreeScope.Descendants,filter).Cast<AutomationElement>();
                 if(legacy!=IntPtr.Zero)all=all.Concat(AutomationElement.FromHandle(legacy).FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button)).Cast<AutomationElement>());
@@ -863,7 +895,6 @@ internal sealed partial class ShellBars : Window {
         }
         if(AtBottom)UpdateBottomWidth();
     }
-    [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr w,IntPtr after,int x,int y,int cx,int cy,uint flags);
     async void OpenTrayApp(string name,FrameworkElement anchor=null){
         AutomationElement el;if(!buttons.TryGetValue(name,out el))return;
         var before=new HashSet<IntPtr>();Desktop.EnumWindows((w,p)=>{if(Desktop.IsWindowVisible(w))before.Add(w);return true;},IntPtr.Zero);
@@ -875,11 +906,10 @@ internal sealed partial class ShellBars : Window {
                 Desktop.Rect b;if(before.Contains(w)||!Desktop.IsWindowVisible(w)||!Desktop.GetWindowRect(w,out b))return true;
                 int width=b.Right-b.Left,height=b.Bottom-b.Top;
                 if(width<120||height<70||width>screen.Width*.55||height>screen.Height*.85||b.Bottom<screen.Bottom-screen.Height*.15||b.Right<screen.Right-screen.Width*.3)return true;
-                int pid;Desktop.GetWindowThreadProcessId(w,out pid);string proc;
-                try{using(var app=Process.GetProcessById(pid))proc=app.ProcessName;}catch(ArgumentException){return true;}
+                var proc=WindowIdentity.ProcessName(w);if(String.IsNullOrEmpty(proc))return true;
                 if(name.IndexOf(proc,StringComparison.OrdinalIgnoreCase)>=0||proc=="ShellExperienceHost"){
                     var dest=PopupBounds(anchor,width,height);
-                    SetWindowPos(w,IntPtr.Zero,dest.Left,dest.Top,0,0,0x15);
+                    Desktop.SetWindowPos(w,IntPtr.Zero,dest.Left,dest.Top,0,0,0x15);
                 }
                 return true;
             },IntPtr.Zero);
@@ -890,14 +920,14 @@ internal sealed partial class ShellBars : Window {
         if(w==IntPtr.Zero || Desktop.IsWindowVisible(w))return IntPtr.Zero;
         var empty=CreateRectRgn(0,0,0,0);
         if(empty==IntPtr.Zero)return IntPtr.Zero;
-        if(GetWindowRgn(w,empty)==0 && SetProp(w,OpeningMask,new IntPtr(1))){
-            if(SetWindowRgn(w,empty,false)!=0)return w;
-            RemoveProp(w,OpeningMask);
+        if(GetWindowRgn(w,empty)==0 && Desktop.SetProp(w,OpeningMask,new IntPtr(1))){
+            if(Desktop.SetWindowRgn(w,empty,false)!=0)return w;
+            Desktop.RemoveProp(w,OpeningMask);
         }
         DeleteObject(empty);return IntPtr.Zero;
     }
     internal static void UnmaskTray(IntPtr w){
-        if(w!=IntPtr.Zero && RemoveProp(w,OpeningMask)!=IntPtr.Zero)SetWindowRgn(w,IntPtr.Zero,true);
+        if(w!=IntPtr.Zero && Desktop.RemoveProp(w,OpeningMask)!=IntPtr.Zero)Desktop.SetWindowRgn(w,IntPtr.Zero,true);
     }
     TrayGlass trayGlass;
     void ClearTrayGlass(){if(trayGlass!=null){trayGlass.Dispose();trayGlass=null;}}
@@ -936,7 +966,7 @@ internal sealed partial class ShellBars : Window {
     }
     void SetTrayIntent(bool show){
         if(wantTray==show)return;
-        wantTray=show;if(!show){StopClassicTrayTracking();ClosePrinterTile();}
+        wantTray=show;if(!show){StopTrayTracking();ClosePrinterTile();}
         double angle=show!=AtBottom?180:0;
         var duration=TimeSpan.FromMilliseconds(DockSettings.AnimationsEnabled?165:0);
         trayArrow.AnimateAtDisplayRate(RotateTransform.AngleProperty,new System.Windows.Media.Animation.DoubleAnimation(trayArrow.Angle,angle,duration));
@@ -973,7 +1003,8 @@ internal sealed partial class ShellBars : Window {
         var start=new ProcessStartInfo(typeof(ShellBars).Assembly.Location,show?"--tray-open":"--tray-close"){
             UseShellExecute=false,CreateNoWindow=true
         };
-        using(var worker=Process.Start(start)){
+        using(var worker=await Task.Run(()=>Process.Start(start))){
+            if(worker==null)return false;
             try{
                 var clock=Stopwatch.StartNew();
                 while(CurrentTrayRequest(request)&&!worker.HasExited&&clock.ElapsedMilliseconds<1800){
@@ -987,61 +1018,66 @@ internal sealed partial class ShellBars : Window {
             }
         }
     }
-    IntPtr classicTray;
-    System.Windows.Threading.DispatcherTimer classicPositionTimer;
+    IntPtr trackedTray;
+    bool trackedClassic;
+    System.Windows.Threading.DispatcherTimer trayPositionTimer;
     internal static bool IsClassicTray(IntPtr handle){
         var name=new System.Text.StringBuilder(64);
         return Desktop.GetClassName(handle,name,name.Capacity)>0&&name.ToString()=="NotifyIconOverflowWindow";
     }
-    void StopClassicTrayTracking(){
-        if(classicPositionTimer!=null)classicPositionTimer.Stop();
-        classicTray=IntPtr.Zero;
+    void StopTrayTracking(){
+        if(trayPositionTimer!=null)trayPositionTimer.Stop();
+        trackedTray=IntPtr.Zero;
     }
-    void TrackClassicTray(IntPtr w){
-        classicTray=w;
-        if(classicPositionTimer==null){
-            classicPositionTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(90)};
-            classicPositionTimer.Tick+=(s,e)=>PositionClassicTray();
+    void TrackTray(IntPtr w){
+        trackedTray=w;trackedClassic=IsClassicTray(w);
+        if(trayPositionTimer==null){
+            trayPositionTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(80)};
+            trayPositionTimer.Tick+=(s,e)=>PositionTray();
         }
-        PositionClassicTray();
-        classicPositionTimer.Start();
+        trayPositionTimer.Start();
+        PositionTray();
     }
-    void PositionClassicTray(){
+    void PositionTray(){
         Desktop.Rect rect;
-        if(!wantTray||!SurfaceVisible||classicTray==IntPtr.Zero||!Desktop.IsWindowVisible(classicTray)||
-           !IsClassicTray(classicTray)||!Desktop.GetWindowRect(classicTray,out rect)){
-            StopClassicTrayTracking();return;
+        if(!wantTray||!SurfaceVisible||trackedTray==IntPtr.Zero||!Desktop.IsWindowVisible(trackedTray)||
+           !Desktop.GetWindowRect(trackedTray,out rect)){
+            StopTrayTracking();return;
         }
+        // XAML overflow can add rows or snap back to its taskbar edge after
+        // the first visible frame. Follow its real dimensions in both modes.
+        if(!TrayGlass.ValidSize(System.Drawing.Rectangle.FromLTRB(rect.Left,rect.Top,rect.Right,rect.Bottom)))return;
         var dest=TrayGlass.Destination(this,rect.Right-rect.Left,rect.Bottom-rect.Top);
         if(rect.Left!=dest.Left||rect.Top!=dest.Top)
-            SetWindowPos(classicTray,IntPtr.Zero,dest.Left,dest.Top,0,0,0x4415u); // Skip Explorer's taskbar-edge WM_WINDOWPOSCHANGING adjustment.
-        if(trayGlass!=null)trayGlass.UpdateClassicBounds(classicTray,dest);
+            Desktop.SetWindowPos(trackedTray,IntPtr.Zero,dest.Left,dest.Top,0,0,trackedClassic?0x4415u:0x4015u);
+        if(trayGlass!=null)trayGlass.UpdateBounds(trackedTray,dest);
+        if(printerTile!=null){
+            var pos=PresentationSource.FromVisual(AnchorSurface).CompositionTarget.TransformFromDevice.Transform(
+                new Point(dest.Left,AtBottom?dest.Top:dest.Bottom));
+            printerTile.Left=pos.X;printerTile.Top=AtBottom?pos.Y-40:pos.Y;
+        }
     }
     async Task PresentTray(int request){
         PrepareCurrentTray();
         var w=preparingTray;Desktop.Rect r;
-        if(w==IntPtr.Zero||!Desktop.GetWindowRect(w,out r)||r.Right<=r.Left||r.Bottom<=r.Top){OfferTrayRetry();return;}
+        if(w==IntPtr.Zero){OfferTrayRetry();return;}
         var glass=trayGlass;
-        var dest=glass.Destination(r.Right-r.Left,r.Bottom-r.Top);
-        if(IsClassicTray(w))TrackClassicTray(w);
-        else SetWindowPos(w,IntPtr.Zero,dest.X,dest.Y,0,0,0x4015u);
         var clock=Stopwatch.StartNew();
-        while(CurrentTrayRequest(request)&&Desktop.IsWindowVisible(w)&&Desktop.GetWindowRect(w,out r)&&
-            (r.Left!=dest.X||r.Top!=dest.Y)&&clock.ElapsedMilliseconds<500)await Task.Delay(12);
-        if(!CurrentTrayRequest(request)||!Desktop.IsWindowVisible(w))return;
-        if(TrayGlass.Suppress(w))UnmaskTray(w);
-        preparingTray=IntPtr.Zero;
-        glass.Start(w,dest);UpdatePrinterTile();
-        clock.Restart();
-        while(CurrentTrayRequest(request)&&TrayVisible()&&glass.Preparing&&clock.ElapsedMilliseconds<850)
+        while(!Desktop.GetWindowRect(w,out r)||!TrayGlass.ValidSize(System.Drawing.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom))){
+            if(!CurrentTrayRequest(request))return;
+            if(clock.ElapsedMilliseconds>=350||!Desktop.IsWindowVisible(w)){
+                ReleasePreparation();glass.UseNative();return;
+            }
             await Task.Delay(16);
-        if(!CurrentTrayRequest(request))return;
-        if(!TrayVisible())ClearTrayGlass();
-        else if(glass.Preparing){
-            // The capture worker keeps sampling while Explorer populates the
-            // toolbar. Keep its original pixels masked throughout that wait.
-            glass.OfferCaptureRetry(()=>RequestTray(true));
         }
+        if(!CurrentTrayRequest(request)||!Desktop.IsWindowVisible(w))return;
+        var dest=glass.Destination(r.Right-r.Left,r.Bottom-r.Top);
+        TrackTray(w);
+        if(!TrayGlass.Suppress(w)){ReleasePreparation();glass.UseNative();return;}
+        UnmaskTray(w);preparingTray=IntPtr.Zero;
+        glass.Start(w,dest);UpdatePrinterTile();
+        // TrayGlass owns the capture deadline. Do not block a second click or
+        // keep the command busy while waiting for UI Automation to settle.
     }
     async Task ChangeTray(bool show,int request){
         if(show)await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
@@ -1099,8 +1135,12 @@ internal sealed partial class ShellBars : Window {
                 finally{if(request==trayRequest||!TrayVisible())ReleasePreparation();}
             }while((SurfaceVisible||!wantTray)&&request!=trayRequest);
         }finally{
-
-            trayBusy=false;SetTrayIntent(SurfaceVisible&&(needsTrayRetry||TrayVisible()));
+            trayBusy=false;
+            bool keep=SurfaceVisible&&(needsTrayRetry||TrayVisible());
+            SetTrayIntent(keep);
+            // Explorer may dismiss the flyout between Invoke and Start, before
+            // the glass timer can observe it. Do not strand the preview HWND.
+            if(!keep&&trayGlass!=null&&trayGlass.Active)ClearTrayGlass();
         }
     }
     static void Invoke(AutomationElement el){
@@ -1124,7 +1164,33 @@ internal sealed partial class ShellBars : Window {
     }
     void UpdateClock(){
         var now=DateTime.Now;
-        time.Text=now.ToString(AtBottom?"HH:mm\nyyyy/MM/dd":"HH:mm",System.Globalization.CultureInfo.InvariantCulture);
+        var invariant=System.Globalization.CultureInfo.InvariantCulture;
+        if(AtBottom&&IsEmbedded){
+            // Keep the same calendar target and full date. A separate, smaller
+            // line leaves room for both the divider and the neighboring controls.
+            string minute=now.ToString("HH:mm",invariant),date=now.ToString("yyyy/MM/dd",invariant);
+            if(mergedTime==null){
+                // Before the first measure WPF may defer syncing inline edits
+                // back to Text. Seed the same value for readers of plain text.
+                time.Text=minute+"\n"+date;
+                time.Inlines.Clear();
+                time.Inlines.Add(mergedTime=new System.Windows.Documents.Run{FontSize=16,FontWeight=FontWeights.SemiBold});
+                time.Inlines.Add(new System.Windows.Documents.LineBreak());
+                time.Inlines.Add(mergedDate=new System.Windows.Documents.Run{FontSize=12,FontWeight=FontWeights.Medium});
+                time.LineStackingStrategy=LineStackingStrategy.BlockLineHeight;
+                time.LineHeight=18;
+            }
+            if(mergedTime.Text!=minute)mergedTime.Text=minute;
+            if(mergedDate.Text!=date)mergedDate.Text=date;
+        }else{
+            if(mergedTime!=null){
+                mergedTime=mergedDate=null;
+                time.Inlines.Clear();
+                time.ClearValue(TextBlock.LineHeightProperty);
+                time.ClearValue(TextBlock.LineStackingStrategyProperty);
+            }
+            time.Text=now.ToString(AtBottom?"HH:mm\nyyyy/MM/dd":"HH:mm",invariant);
+        }
         if(tabletDate==null)return;
         tabletDate.Text=now.ToString(AtBottom?"HH:mm\nM月d日":"HH:mm   M月d日 ddd",System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
         tabletStatus.Text=AtBottom&&IsEmbedded&&dockHost.ActualWidth<220?"▴":(AtBottom?"控制中心   ▴   ":"控制中心   ﹀   ")+power.Text;

@@ -7,7 +7,7 @@ $version = [version](($definition -match '^VersionInfoVersion=')[0].Substring('V
 $release = $version.ToString(3)
 $installer = "$product-Setup.exe"
 $setup = Get-Item -LiteralPath (Join-Path $outputDir $installer)
-if ([version]$setup.VersionInfo.FileVersion.Trim() -ne $version) { throw 'Installer version mismatch' }
+if ($setup.VersionInfo.ProductVersion.Trim() -ne $release -or [version]$setup.VersionInfo.FileVersion.Trim() -ne $version) { throw 'Installer version mismatch' }
 function Get-StreamSha256([IO.Stream]$stream) {
     $algorithm = [Security.Cryptography.SHA256]::Create()
     try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '') }
@@ -28,17 +28,20 @@ foreach ($name in @($installer, 'ChinoDock.update', "$product 使用说明.html"
     $files[$name] = Join-Path $outputDir $name
 }
 $root = Split-Path $PSScriptRoot
-foreach ($name in @('LICENSE','THIRD-PARTY-NOTICES.md')) { $files[$name] = Join-Path $root $name }
+foreach ($name in @('LICENSE','THIRD-PARTY-NOTICES.md','Release-notes.md','docs/使用说明.md','docs/网易云音乐联动说明.md')) { $files[$name] = Join-Path $root $name }
 foreach ($file in (Get-ChildItem (Join-Path $root 'licenses') -File)) { $files["licenses/$($file.Name)"] = $file.FullName }
 foreach ($arch in @('x64', 'x86')) {
     $folder = if ($arch -eq 'x64') { $PSScriptRoot } else { Join-Path $PSScriptRoot 'x86' }
-    foreach ($name in @("$product.exe", 'LumaGenie.dll', 'ChinoDesktopRecovery.exe', 'LumaWindowAction.exe', 'ChinoShortcutStyle.exe')) {
+    foreach ($lib in 'Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll') {
+        $files["便携版/$arch/$lib"]=(Get-Item -LiteralPath (Join-Path $folder $lib)).FullName
+    }
+    foreach ($name in @("$product.exe", 'WebView2Loader.dll', 'LumaGenie.dll', 'ChinoDesktopRecovery.exe', 'LumaWindowAction.exe', 'ChinoShortcutStyle.exe')) {
         $file = Get-Item -LiteralPath (Join-Path $folder $name)
         $bytes = [IO.File]::ReadAllBytes($file.FullName)
         $pe = [BitConverter]::ToInt32($bytes, 60)
         $expected = if ($arch -eq 'x64') { 0x8664 } else { 0x14c }
         if ([BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne $expected) { throw "Wrong architecture for $file" }
-        if ($name -eq "$product.exe" -and [version]$file.VersionInfo.FileVersion.Trim() -ne $version) { throw "Wrong app version for $arch" }
+        if ($name -eq "$product.exe" -and ($file.VersionInfo.ProductVersion.Trim() -ne $release -or [version]$file.VersionInfo.FileVersion.Trim() -ne $version)) { throw "Wrong app version for $arch" }
         $files["便携版/$arch/$name"] = $file.FullName
     }
 }

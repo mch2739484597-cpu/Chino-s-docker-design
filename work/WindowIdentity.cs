@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -27,12 +29,11 @@ internal static class WindowIdentity {
             }finally{CloseHandle(token);}
         }finally{CloseHandle(process);}
     }
-    static readonly int ownLevel=Integrity(System.Diagnostics.Process.GetCurrentProcess().Id);
+    static readonly int ownPid=Process.GetCurrentProcess().Id,ownLevel=Integrity(ownPid);
     internal static bool AcceptsWindowCommands(IntPtr window){
         int pid;if(Desktop.GetWindowThreadProcessId(window,out pid)==0)return false;
         int level=Integrity(pid);return level>=0&&level<=ownLevel;
     }
-    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h,Desktop.Callback visitor,IntPtr data);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access,bool inherit,int pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool QueryFullProcessImageName(IntPtr process,int flags,StringBuilder name,ref int size);
@@ -62,7 +63,10 @@ internal static class WindowIdentity {
     }
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern int GetApplicationUserModelId(IntPtr process,ref uint length,StringBuilder id);
     internal static string PackageId(IntPtr h){
-        int pid;Desktop.GetWindowThreadProcessId(h,out pid);pid=ApplicationProcess(h,pid);
+        int pid;Desktop.GetWindowThreadProcessId(h,out pid);
+        return ProcessPackage(ApplicationProcess(h,pid));
+    }
+    internal static string ProcessPackage(int pid){
         var handle=OpenProcess(0x1000,false,pid);
         if(handle==IntPtr.Zero)return null;
         try{
@@ -96,18 +100,33 @@ internal static class WindowIdentity {
                 if(next<=0||next==parent)return false;parent=next;
             }finally{CloseHandle(process);}
         }
+        var parents=new Dictionary<uint,uint>();
+        foreach(var entry in Snapshot())parents[entry.Pid]=entry.Parent;
+        uint p=(uint)pid;
+        for(int i=0;i<16 && parents.TryGetValue(p,out p);i++)if(p==launcher)return true;
+        return false;
+    }
+    // One process-only snapshot, without materializing every thread on the machine.
+    static IEnumerable<ProcessEntry> Snapshot(){
         var snapshot=CreateToolhelp32Snapshot(2,0);
-        if(snapshot==new IntPtr(-1))return false;
+        if(snapshot==new IntPtr(-1))yield break;
         try{
-            var parents=new System.Collections.Generic.Dictionary<uint,uint>();
             var entry=new ProcessEntry{Size=(uint)Marshal.SizeOf(typeof(ProcessEntry))};
-            if(Process32First(snapshot,ref entry)){
-                do{parents[entry.Pid]=entry.Parent;}while(Process32Next(snapshot,ref entry));
-            }
-            uint p=(uint)pid;
-            for(int i=0;i<16 && parents.TryGetValue(p,out p);i++)if(p==launcher)return true;
-            return false;
+            if(Process32First(snapshot,ref entry))
+                do{yield return entry;}while(Process32Next(snapshot,ref entry));
         }finally{CloseHandle(snapshot);}
+    }
+    [DllImport("kernel32.dll")]static extern bool ProcessIdToSessionId(int pid,out int session);
+    internal static IEnumerable<int> ProcessesNamed(string name,string alternate=null,bool currentSession=false){
+        int ours=0;
+        if(currentSession&&!ProcessIdToSessionId(ownPid,out ours))yield break;
+        string primary=name+".exe",secondary=alternate==null?null:alternate+".exe";
+        foreach(var entry in Snapshot()){
+            if(!String.Equals(entry.Image,primary,StringComparison.OrdinalIgnoreCase)&&
+               !String.Equals(entry.Image,secondary,StringComparison.OrdinalIgnoreCase))continue;
+            int session,pid=(int)entry.Pid;
+            if(!currentSession||ProcessIdToSessionId(pid,out session)&&session==ours)yield return pid;
+        }
     }
     internal static string AppId(IntPtr h){
         IPropertyStore store;var iid=typeof(IPropertyStore).GUID;
@@ -118,12 +137,19 @@ internal static class WindowIdentity {
             try{return v.Type==31?Marshal.PtrToStringUni(v.Text):null;}finally{PropVariantClear(ref v);}
         }finally{Marshal.ReleaseComObject(store);}
     }
+    internal static string ProcessName(IntPtr h){
+        int pid;Desktop.GetWindowThreadProcessId(h,out pid);
+        if(pid<=0)return null;
+        var path=WindowIdentity.Executable(IntPtr.Zero,pid);
+        if(path!=null)return System.IO.Path.GetFileNameWithoutExtension(path);
+        try{using(var p=Process.GetProcessById(pid))return p.ProcessName;}catch(ArgumentException){return null;}catch(InvalidOperationException){return null;}
+    }
     static int ApplicationProcess(IntPtr h,int pid){
         if(h==IntPtr.Zero)return pid;
         var cls=new StringBuilder(96);Desktop.GetClassName(h,cls,96);
         if(cls.ToString()=="ApplicationFrameWindow"){
             int host=pid;
-            EnumChildWindows(h,delegate(IntPtr child,IntPtr unused){
+            Desktop.EnumChildWindows(h,delegate(IntPtr child,IntPtr unused){
                 int owner;Desktop.GetWindowThreadProcessId(child,out owner);
                 if(owner!=host){cls.Clear();Desktop.GetClassName(child,cls,96);
                     if(cls.ToString()=="Windows.UI.Core.CoreWindow"){pid=owner;return false;}}

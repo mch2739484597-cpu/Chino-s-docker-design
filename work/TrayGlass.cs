@@ -21,13 +21,7 @@ using Imaging=System.Drawing.Imaging;
 internal sealed class TrayGlass : IDisposable {
     const int Layered=0x80000;
     const string Mark="LumaDock.TrayGlassLayer";
-    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr w,IntPtr dc,uint flags);
-    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr w,int index,int style);
-    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr w,uint key,byte alpha,uint flags);
     [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr w,out uint key,out byte alpha,out uint flags);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr w,string name,IntPtr value);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr w,string name);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr w,string name);
     IntPtr tray;
     readonly Window owner;
     readonly Color tint;
@@ -41,8 +35,10 @@ internal sealed class TrayGlass : IDisposable {
     readonly DispatcherTimer timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(32)};
     readonly Stopwatch age=Stopwatch.StartNew();
     readonly double dpi;
-    bool disposed,closing,busy,first=true;
-    int nextScan;
+    bool disposed,closing,busy,first=true,revealing;
+    long nextScan,lastComplete;
+    int layoutVersion;
+    readonly TaskCompletionSource<bool> sampled=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     Frame last,pending;
     static Frame cache;
     static IntPtr cachedTray;
@@ -65,7 +61,7 @@ internal sealed class TrayGlass : IDisposable {
             if(loaded!=null){stored=loaded;storedKey=key;return;}
         }catch(Exception){}
     }
-    static bool ValidSize(Drawing.Rectangle b){return b.Width>0&&b.Height>0&&b.Width<=4096&&b.Height<=4096&&(long)b.Width*b.Height<=4194304;}
+    internal static bool ValidSize(Drawing.Rectangle b){return b.Width>=16&&b.Height>=16&&b.Width<=4096&&b.Height<=4096&&(long)b.Width*b.Height<=4194304;}
     static BitmapSource Load(string key,Drawing.Size size){
         if(!File.Exists(store))return null;
         using(var f=File.OpenRead(store)){
@@ -98,29 +94,28 @@ internal sealed class TrayGlass : IDisposable {
     internal bool Active{get{return !closing&&!disposed;}}
     internal bool Attached{get{return tray!=IntPtr.Zero;}}
     internal bool Ready{get{return !first&&Active;}}
-    internal bool Preparing{get{return first&&!disposed&&!closing;}}
     internal static void Restore(IntPtr w){
         if(w==IntPtr.Zero)return;
-        var kind=RemoveProp(w,Mark).ToInt32();
-        if(kind==1)SetWindowLong(w,-20,Desktop.GetWindowLong(w,-20)&~Layered);
+        var kind=Desktop.RemoveProp(w,Mark).ToInt32();
+        if(kind==1)Desktop.SetWindowLong(w,-20,Desktop.GetWindowLong(w,-20)&~Layered);
         if(kind==2){
-            uint key=(uint)RemoveProp(w,Mark+"Key").ToInt64(),flags=(uint)RemoveProp(w,Mark+"Flags").ToInt64();
-            byte alpha=(byte)RemoveProp(w,Mark+"Alpha").ToInt32();
-            SetLayeredWindowAttributes(w,key,alpha,flags);
+            uint key=(uint)Desktop.RemoveProp(w,Mark+"Key").ToInt64(),flags=(uint)Desktop.RemoveProp(w,Mark+"Flags").ToInt64();
+            byte alpha=(byte)Desktop.RemoveProp(w,Mark+"Alpha").ToInt32();
+            Desktop.SetLayeredWindowAttributes(w,key,alpha,flags);
         }
     }
     internal static bool Suppress(IntPtr w){
         if(w==IntPtr.Zero)return false;
-        if(GetProp(w,Mark)!=IntPtr.Zero)return SetLayeredWindowAttributes(w,0,1,2);
+        if(Desktop.GetProp(w,Mark)!=IntPtr.Zero)return Desktop.SetLayeredWindowAttributes(w,0,1,2);
         int style=Desktop.GetWindowLong(w,-20);bool added=(style&Layered)==0;
         if(!added){
             uint key,flags;byte alpha;
             if(!GetLayeredWindowAttributes(w,out key,out alpha,out flags))return false;
-            SetProp(w,Mark+"Key",new IntPtr(key));SetProp(w,Mark+"Flags",new IntPtr(flags));SetProp(w,Mark+"Alpha",new IntPtr(alpha));
+            Desktop.SetProp(w,Mark+"Key",new IntPtr(key));Desktop.SetProp(w,Mark+"Flags",new IntPtr(flags));Desktop.SetProp(w,Mark+"Alpha",new IntPtr(alpha));
         }
-        if(!SetProp(w,Mark,new IntPtr(added?1:2)))return false;
-        if(added)SetWindowLong(w,-20,style|Layered);
-        if(SetLayeredWindowAttributes(w,0,1,2))return true;
+        if(!Desktop.SetProp(w,Mark,new IntPtr(added?1:2)))return false;
+        if(added)Desktop.SetWindowLong(w,-20,style|Layered);
+        if(Desktop.SetLayeredWindowAttributes(w,0,1,2))return true;
         Restore(w);return false;
     }
     internal static void AnimateIn(Border frame,long elapsed,bool fromBottom=false){
@@ -131,9 +126,12 @@ internal sealed class TrayGlass : IDisposable {
         double remainder=1-elapsed/160.0,offset=remainder*remainder;
         var duration=TimeSpan.FromMilliseconds(160-elapsed);
         var ease=new QuadraticEase{EasingMode=EasingMode.EaseOut};
-        zoom.AnimateAtDisplayRate(ScaleTransform.ScaleXProperty,new DoubleAnimation(1-.025*offset,1,duration){EasingFunction=ease});
-        zoom.AnimateAtDisplayRate(ScaleTransform.ScaleYProperty,new DoubleAnimation(1-.025*offset,1,duration){EasingFunction=ease});
-        shift.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation((fromBottom?8:-8)*offset,0,duration){EasingFunction=ease});
+        // The transparent HWND has no extra margin. Keep both edges inside it,
+        // even for a one-row tray, while expanding away from the status bar.
+        var inset=Math.Min(2,frame.ActualHeight*.01)*offset;
+        zoom.AnimateAtDisplayRate(ScaleTransform.ScaleXProperty,new DoubleAnimation(1-.025*offset,1,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+        zoom.AnimateAtDisplayRate(ScaleTransform.ScaleYProperty,new DoubleAnimation(1-.04*offset,1,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+        shift.AnimateAtDisplayRate(TranslateTransform.YProperty,new DoubleAnimation(fromBottom?-inset:inset,0,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
     }
     internal TrayGlass(Window owner,Color tint){
         this.owner=owner;this.tint=tint;
@@ -157,35 +155,47 @@ internal sealed class TrayGlass : IDisposable {
         if(window==null){
             window=new Window{Title="Chino Docker design 托盘",Owner=HostWindow,ShowActivated=false,ShowInTaskbar=false,Topmost=true,
                 ResizeMode=ResizeMode.NoResize,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent};
-            window.Closed+=(s,e)=>{disposed=true;timer.Stop();};
+            window.Closed+=(s,e)=>{disposed=true;timer.Stop();if(!closing)ReleaseNative();};
         }
         window.Width=rect.Width/dpi;window.Height=rect.Height/dpi;window.Left=rect.X/dpi;window.Top=rect.Y/dpi;
         if(frame!=null)return;
         frame=new Border{CornerRadius=new CornerRadius(23),Background=new SolidColorBrush(Color.FromArgb(238,tint.R,tint.G,tint.B))};
-        PrepareMaterial(rect);
         cells.Children.Add(hover);
         frame.Child=grid=new Grid{Children={cells,art}};window.Content=new Grid{Children={frame}};
+        RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.Linear);
         var h=new WindowInteropHelper(window).EnsureHandle();
-        SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x08000080);
+        Desktop.SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x08000080);
         HwndSource.FromHwnd(h).AddHook(ShellBars.NoActivateOnClick);
+        PrepareMaterial(rect);
     }
     async void PrepareMaterial(Drawing.Rectangle rect){
         try{
-            var material=await PanelGlass.TraySurface(window,rect,tint,PanelAppearance.Read(GlassPanel.Tray));
+            var material=await PanelGlass.TraySurface(window,rect,tint,PanelAppearance.Read(GlassPanel.Tray),()=>sampled.TrySetResult(true));
             if(Active&&material!=null)frame.Background=material;
-        }catch(ArgumentException){}catch(System.ComponentModel.Win32Exception){}
+        }catch(ArgumentException){}catch(System.ComponentModel.Win32Exception){}catch(InvalidOperationException){}
+        finally{sampled.TrySetResult(false);}
     }
-    void Reveal(){
-        if(window.IsVisible)return;
-        // Start the motion when WPF has painted the new HWND. Creating the
-        // glass surface on a cold open can take longer than the animation.
+    async void Reveal(){
+        if(revealing||window.IsVisible||!Active)return;
+        revealing=true;
+        // Arm the first frame before the asynchronous backdrop can yield.
         frame.Opacity=0;
-        window.ContentRendered+=(s,e)=>{
-            if(!Active)return;
-            var bar=owner as ShellBars;
-            AnimateIn(frame,0,bar!=null&&bar.AtBottom);frame.Opacity=1;
-        };
-        window.Show();
+        window.ContentRendered+=FirstFrame;
+        if(!sampled.Task.IsCompleted)await Task.WhenAny(sampled.Task,Task.Delay(48));
+        sampled.TrySetResult(false);
+        if(!Active)return;
+        window.Show();revealing=false;
+        // A stalled dispatcher can deliver this timeout before ContentRendered.
+        // Both paths use the same single reveal, including its motion setting.
+        await Task.Delay(240);
+        if(Active&&frame.Opacity==0)FirstFrame(window,EventArgs.Empty);
+    }
+    void FirstFrame(object sender,EventArgs e){
+        window.ContentRendered-=FirstFrame;
+        if(!Active||frame.Opacity!=0)return;
+        var bar=owner as ShellBars;
+        AnimateIn(frame,0,bar!=null&&bar.AtBottom);
+        frame.Opacity=1;
     }
     internal void Preview(IntPtr w){
         Desktop.Rect r;
@@ -195,24 +205,39 @@ internal sealed class TrayGlass : IDisposable {
             if(ValidSize(rect))size=rect.Size;
         }
         View(Destination(size.Width,size.Height));
-        if(w!=IntPtr.Zero&&stored!=null&&storedKey==Key(w,size))art.Source=stored;
-        else frame.Child=new TextBlock{Text="正在读取托盘图标…",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+        ShowPlaceholder(w,size);
         Reveal();
+    }
+    void ShowPlaceholder(IntPtr w,Drawing.Size size){
+        art.Source=w!=IntPtr.Zero&&stored!=null&&storedKey==Key(w,size)?stored:null;
+        if(art.Source!=null)frame.Child=grid;
+        else frame.Child=new TextBlock{Text="正在读取托盘图标…",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
     }
     internal void Retry(Action retry){
         if(frame==null)View(Destination((int)(165*dpi),(int)(52*dpi)));
         frame.Child=QuickControls.ActionButton("重新读取托盘图标",retry);Reveal();
     }
-    internal void OfferCaptureRetry(Action retry){
-        if(art.Source==null)Retry(retry);
-    }
-    internal void UpdateClassicBounds(IntPtr native,Drawing.Rectangle rect){
-        if(tray!=native||rect==bounds||!Active)return;
-        bounds=rect;pending=null;last=null;nextScan=0;
-        if(frame!=null)View(rect);
+    internal void UpdateBounds(IntPtr native,Drawing.Rectangle rect){
+        if(tray!=native||rect==bounds||!Active||!ValidSize(rect))return;
+        bool resize=rect.Size!=bounds.Size;
+        bounds=rect;layoutVersion++;pending=null;nextScan=0;
+        hover.Visibility=Visibility.Hidden;
+        View(rect);
+        if(!resize)return;
+        if(!first)lastComplete=age.ElapsedMilliseconds;
+        last=null;first=true;
+        ShowPlaceholder(native,rect.Size);
     }
     internal void Start(IntPtr native,Drawing.Rectangle rect){
-        tray=native;bounds=rect;View(rect);age.Restart();timer.Start();Tick();
+        tray=native;age.Restart();lastComplete=0;UpdateBounds(native,rect);timer.Start();Tick();
+    }
+    internal void UseNative(){
+        // A cached bitmap is only a preview. If Explorer cannot be sampled,
+        // remove our mask and overlay together so its real icons remain usable.
+        ReleaseNative();
+        if(!Active)return;
+        closing=true;timer.Stop();
+        if(window!=null)window.Close();
     }
     internal void Retract(){
         if(disposed||closing)return;
@@ -235,13 +260,20 @@ internal sealed class TrayGlass : IDisposable {
         internal BitmapSource Image;
         internal int[] Heights;
         internal bool Agrees(Frame other){
-            if(other==null||other.Identity!=Identity||!Boxes.SequenceEqual(other.Boxes))return false;
+            // Dynamic tooltips (e.g. transfer speed) can change between reads.
+            // Stable geometry and icon heights determine paint readiness.
+            if(other==null||!Boxes.SequenceEqual(other.Boxes))return false;
             int same=0;for(int i=0;i<Heights.Length;i++)if(Math.Abs(Heights[i]-other.Heights[i])<=2)same++;
             return same*10>=Heights.Length*9;
         }
     }
+    static bool Matches(IntPtr tray,Drawing.Rectangle bounds){
+        Desktop.Rect at;
+        return Desktop.IsWindowVisible(tray)&&Desktop.GetWindowRect(tray,out at)&&at.Left==bounds.Left&&
+            at.Top==bounds.Top&&at.Right==bounds.Right&&at.Bottom==bounds.Bottom;
+    }
     static Frame Read(IntPtr tray,Drawing.Rectangle bounds,Frame reusable){
-        Desktop.Rect at;if(!ValidSize(bounds)||!Desktop.GetWindowRect(tray,out at)||at.Left!=bounds.Left||at.Top!=bounds.Top)return null;
+        if(!ValidSize(bounds)||!Matches(tray,bounds))return null;
         bool classic=ShellBars.IsClassicTray(tray);
         var boxes=new List<Drawing.Rectangle>();
         var identity=new System.Text.StringBuilder().Append(bounds.Size);
@@ -262,8 +294,10 @@ internal sealed class TrayGlass : IDisposable {
                 }
                 // Accessibility rectangles may include a border pixel outside
                 // the flyout, or an item Explorer has already scrolled away.
+                var full=r.Size;
                 r=Drawing.Rectangle.Intersect(r,new Drawing.Rectangle(Drawing.Point.Empty,bounds.Size));
                 if(r.Width<2||r.Height<2)continue;
+                if(full.Width-r.Width>2||full.Height-r.Height>2)return null;
                 boxes.Add(r);
             }
         }
@@ -271,14 +305,14 @@ internal sealed class TrayGlass : IDisposable {
         if(reusable!=null && classic && reusable.Identity==key && System.Linq.Enumerable.SequenceEqual(reusable.Boxes,boxes))return reusable;
         if(boxes.Count==0)return null;
         int w=bounds.Width,h=bounds.Height;
-        var raw=new byte[w*h*4];var pixels=new byte[raw.Length];
+        byte[] raw;
         using(var bitmap=new Drawing.Bitmap(w,h,Imaging.PixelFormat.Format32bppRgb)){
             using(var g=Drawing.Graphics.FromImage(bitmap)){
-                var dc=g.GetHdc();try{if(!PrintWindow(tray,dc,2))return null;}finally{g.ReleaseHdc(dc);}
+                var dc=g.GetHdc();try{if(!Desktop.PrintWindow(tray,dc,2))return null;}finally{g.ReleaseHdc(dc);}
             }
-            var bits=bitmap.LockBits(new Drawing.Rectangle(0,0,w,h),Imaging.ImageLockMode.ReadOnly,Imaging.PixelFormat.Format32bppRgb);
-            try{Marshal.Copy(bits.Scan0,raw,0,raw.Length);}finally{bitmap.UnlockBits(bits);}
+            raw=Rgb32.Read(bitmap);
         }
+        var pixels=new byte[raw.Length];
         var heights=new int[boxes.Count];int shallow=0;
         for(int i=0;i<boxes.Count;i++){
             var r=boxes[i];int minY=r.Bottom,maxY=r.Top-1;int bg=(r.Top*w+r.Left)*4;
@@ -294,13 +328,16 @@ internal sealed class TrayGlass : IDisposable {
             heights[i]=maxY-minY+1;
             if(heights[i]*2<r.Height)shallow++;
         }
-        if(shallow*2>=boxes.Count||!Desktop.GetWindowRect(tray,out at)||at.Left!=bounds.Left||at.Top!=bounds.Top)return null;
+        if(shallow*2>=boxes.Count||!Matches(tray,bounds))return null;
         var image=BitmapSource.Create(w,h,96,96,PixelFormats.Pbgra32,null,pixels,w*4);image.Freeze();
         return new Frame{Identity=key,Boxes=boxes,Image=image,Heights=heights};
     }
     async void Tick(){
         if(closing||disposed)return;
         if(!Desktop.IsWindowVisible(tray)){ReleaseNative();Retract();return;}
+        // This deadline also runs when UI Automation or PrintWindow is
+        // blocked, or when the shared capture worker is still occupied.
+        if(age.ElapsedMilliseconds-lastComplete>=(first?950:3000)){UseNative();return;}
         var p=System.Windows.Forms.Cursor.Position;p.Offset(-bounds.X,-bounds.Y);
         if(last!=null){
             var r=last.Boxes.Find(box=>Drawing.Rectangle.Inflate(box,box.Height/3,box.Height/3).Contains(p));
@@ -314,16 +351,17 @@ internal sealed class TrayGlass : IDisposable {
         busy=true;
         try{
             var reusable=first&&cachedTray==tray?cache:null;
-            var captureBounds=bounds;
-            var candidate=await Task.Run(()=>Read(tray,captureBounds,reusable));
-            if(closing||disposed||bounds!=captureBounds)return;
+            var captureBounds=bounds;var native=tray;int ticket=layoutVersion;
+            var candidate=await Task.Run(()=>Read(native,captureBounds,reusable));
+            if(closing||disposed||native!=tray||ticket!=layoutVersion)return;
+            if(candidate!=null&&!Matches(native,captureBounds))candidate=null;
             if(candidate!=null && (candidate==reusable||candidate.Agrees(pending))){
-                last=candidate;Remember(tray,candidate);View(bounds);frame.Child=grid;art.Source=candidate.Image;
-                if(first){Reveal();SetWindowLong(Handle,-20,Desktop.GetWindowLong(Handle,-20)|0x20);}
+                last=candidate;lastComplete=age.ElapsedMilliseconds;Remember(tray,candidate);frame.Child=grid;art.Source=candidate.Image;
+                if(first){Reveal();Desktop.SetWindowLong(Handle,-20,Desktop.GetWindowLong(Handle,-20)|0x20);}
                 first=false;
             }
             pending=candidate;
-            nextScan=(int)age.ElapsedMilliseconds+(first||candidate!=null&&last!=candidate?32:680);
-        }catch(Exception){nextScan=(int)age.ElapsedMilliseconds+120;}finally{busy=false;captureSlot.Release();}
+            nextScan=age.ElapsedMilliseconds+(first||candidate!=null&&last!=candidate?32:680);
+        }catch(Exception){nextScan=age.ElapsedMilliseconds+120;}finally{busy=false;captureSlot.Release();}
     }
 }

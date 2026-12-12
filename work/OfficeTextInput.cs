@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -81,10 +80,7 @@ internal static class OfficeTextInput {
         return false;
     }
     internal static bool At(IntPtr root,Point point){
-        int pid;Desktop.GetWindowThreadProcessId(root,out pid);
-        string name;
-        try{using(var p=Process.GetProcessById(pid))name=p.ProcessName.ToLowerInvariant();}
-        catch(ArgumentException){return false;}catch(InvalidOperationException){return false;}
+        string name=(WindowIdentity.ProcessName(root)??"").ToLowerInvariant();
         if(name=="winword")return Matches(root,point,"Word.Application",false);
         if(name=="powerpnt")return Matches(root,point,"PowerPoint.Application",true);
         if(name=="wps"||name=="wpp")return Matches(root,point,"KWPP.Application",true,true)||Matches(root,point,"KWPS.Application",false);

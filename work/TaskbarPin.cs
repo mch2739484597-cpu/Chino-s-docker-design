@@ -9,17 +9,12 @@ using System.Threading.Tasks;
 using System.Windows.Automation;
 
 internal static class TaskbarPin {
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string type,string name);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string type,string name);
     [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr hwnd,uint message,IntPtr wp,IntPtr lp);
-    [DllImport("user32.dll")]static extern int GetMenuItemCount(IntPtr menu);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetMenuString(IntPtr menu,uint index,StringBuilder value,int length,uint flags);
     [DllImport("oleacc.dll")]static extern int AccessibleObjectFromWindow(IntPtr hwnd,uint objectId,ref Guid iid,[MarshalAs(UnmanagedType.Interface)]out Accessibility.IAccessible view);
-    [DllImport("user32.dll")]static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
-    [DllImport("user32.dll")]static extern bool AllowSetForegroundWindow(int pid);
     [DllImport("shell32.dll",CharSet=CharSet.Unicode)]static extern int SHParseDisplayName(string path,IntPtr context,out IntPtr item,uint flags,IntPtr attributes);
     [DllImport("shell32.dll")]static extern int SHOpenFolderAndSelectItems(IntPtr item,uint count,IntPtr children,uint flags);
-    static void Key(byte key){keybd_event(key,0,0,UIntPtr.Zero);keybd_event(key,0,2,UIntPtr.Zero);}
+    static void Key(byte key){Desktop.keybd_event(key,0,0,UIntPtr.Zero);Desktop.keybd_event(key,0,2,UIntPtr.Zero);}
     static AutomationElement ById(AutomationElement parent,string id){
         return parent.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,id,PropertyConditionFlags.IgnoreCase));
     }
@@ -35,7 +30,7 @@ internal static class TaskbarPin {
     }
     internal static Task<bool> Change(TaskbarList.Application app,IntPtr window,bool pin){
         int shellPid;
-        if(Desktop.GetWindowThreadProcessId(FindWindow("Shell_TrayWnd",null),out shellPid)!=0)AllowSetForegroundWindow(shellPid);
+        if(Desktop.GetWindowThreadProcessId(Desktop.FindWindow("Shell_TrayWnd",null),out shellPid)!=0)Desktop.AllowSetForegroundWindow(shellPid);
         var result=new TaskCompletionSource<bool>();
         var thread=new Thread(()=>{
             try{result.SetResult(Apply(app,window,pin));}
@@ -47,7 +42,7 @@ internal static class TaskbarPin {
     internal static bool Apply(TaskbarList.Application app,IntPtr window,bool pin){
         try{
             if(TaskbarList.WindowsPin(app.Target)==pin)return true;
-            var bar=FindWindow("Shell_TrayWnd",null);
+            var bar=Desktop.FindWindow("Shell_TrayWnd",null);
             var button=bar==IntPtr.Zero?null:FindButton(AutomationElement.FromHandle(bar),app,window);
             if(button==null)return ExplorerPin(app,pin);
             var previous=Desktop.GetForegroundWindow();
@@ -62,10 +57,7 @@ internal static class TaskbarPin {
                     var pane=AutomationElement.FromHandle(h);
                     string cls=pane.Current.ClassName;
                     if(cls!="Windows.UI.Core.CoreWindow"&&cls!="XamlExplorerHostIslandWindow")break;
-                    int pid;Desktop.GetWindowThreadProcessId(h,out pid);
-                    using(var p=Process.GetProcessById(pid)){
-                        if(!new[]{"ShellExperienceHost","ShellHost","explorer"}.Contains(p.ProcessName,StringComparer.OrdinalIgnoreCase))break;
-                    }
+                    if(!new[]{"ShellExperienceHost","ShellHost","explorer"}.Contains(WindowIdentity.ProcessName(h),StringComparer.OrdinalIgnoreCase))break;
                     var commands=ById(pane,"SystemItemList");if(commands==null)continue;
                     flyout=h;
                     var action=ById(commands,pin?"TaskbarPin":"TaskbarUnpin");
@@ -90,7 +82,7 @@ internal static class TaskbarPin {
     }
     static IntPtr ExplorerPopup(int pid){
         var h=IntPtr.Zero;
-        while((h=FindWindowEx(IntPtr.Zero,h,"#32768",null))!=IntPtr.Zero){
+        while((h=Desktop.FindWindowEx(IntPtr.Zero,h,"#32768",null))!=IntPtr.Zero){
             int owner;Desktop.GetWindowThreadProcessId(h,out owner);
             if(owner==pid&&Desktop.IsWindowVisible(h))return h;
         }
@@ -119,7 +111,7 @@ internal static class TaskbarPin {
                 // Resolve the selected item's localized verb in Explorer's own menu.
                 // Shell automation can list the same verb yet decline DoIt for pinning.
                 var menu=SendMessage(popup,0x1e1,IntPtr.Zero,IntPtr.Zero);
-                int count=GetMenuItemCount(menu);var text=new StringBuilder(256);
+                int count=Desktop.GetMenuItemCount(menu);var text=new StringBuilder(256);
                 for(uint pos=0;pos<count;pos++){
                     text.Clear();GetMenuString(menu,pos,text,text.Capacity,0x400);
                     if(!String.Equals(text.ToString(),label,StringComparison.OrdinalIgnoreCase))continue;

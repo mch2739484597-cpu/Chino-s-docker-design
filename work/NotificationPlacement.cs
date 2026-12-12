@@ -38,7 +38,6 @@ internal sealed class NotificationPlacement : IDisposable {
         foreach(var c in cards)c.RevealRequested=false;
         privateMode=value;Arrange();
     }
-    [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
     const uint MoveOnly=0x15; // NOSIZE | NOZORDER | NOACTIVATE
     internal NotificationPlacement(IntPtr bar){this.bar=bar;timer.Tick+=(s,e)=>Arrange();}
     static string Class(IntPtr window){
@@ -86,7 +85,7 @@ internal sealed class NotificationPlacement : IDisposable {
         Desktop.Rect rect;int pid;
         if(hidden&&!Desktop.IsWindowVisible(window)&&Desktop.GetWindowThreadProcessId(window,out pid)!=0&&pid==card.Pid&&
             Desktop.GetWindowRect(window,out rect)&&rect.Left==card.Placed.X&&rect.Top==card.Placed.Y)
-            SetWindowPos(window,IntPtr.Zero,card.Original.X,card.Original.Y,0,0,MoveOnly);
+            Desktop.SetWindowPos(window,IntPtr.Zero,card.Original.X,card.Original.Y,0,0,MoveOnly);
     }
     internal bool CorrectPosition(IntPtr window){
         var card=cards.FirstOrDefault(c=>c.Window==window);
@@ -108,6 +107,7 @@ internal sealed class NotificationPlacement : IDisposable {
         card.RevealRequested=true;Arrange();return true;
     }
     internal bool Track(IntPtr window,bool mirror=false){
+        if(PointerOverlayRefresh.Overlay(window))return false;
         var existing=cards.FirstOrDefault(c=>c.Window==window);
         if(existing!=null){
             if(mirror!=existing.Mirrored){existing.Mirrored=mirror;existing.RevealRequested=false;Arrange();}
@@ -137,7 +137,7 @@ internal sealed class NotificationPlacement : IDisposable {
                 // Leave the original action alive for Notification Center while the
                 // Dock displays the redacted banner. Restore placement on exit.
                 var outside=new Point(SystemInformation.VirtualScreen.Left-(r.Right-r.Left)-32,SystemInformation.VirtualScreen.Top);
-                if((r.Left!=outside.X||r.Top!=outside.Y)&&!SetWindowPos(c.Window,IntPtr.Zero,outside.X,outside.Y,0,0,MoveOnly)){cards.Remove(c);continue;}
+                if((r.Left!=outside.X||r.Top!=outside.Y)&&!Desktop.SetWindowPos(c.Window,IntPtr.Zero,outside.X,outside.Y,0,0,MoveOnly)){cards.Remove(c);continue;}
                 c.Placed=outside;continue;
             }
             int gap=(int)Math.Ceiling(8*Desktop.WindowDpi(c.Window)/96.0);
@@ -152,7 +152,7 @@ internal sealed class NotificationPlacement : IDisposable {
             int x=tabletMode&&screen.Primary?area.Left+(area.Width-width)/2:area.Right-width-gap;
             y=Math.Max(area.Top,Math.Min(y,area.Bottom-height));
             var dest=new Point(x,y);
-            if((r.Left!=x||r.Top!=y)&&!SetWindowPos(c.Window,IntPtr.Zero,x,y,0,0,MoveOnly)){cards.Remove(c);continue;}
+            if((r.Left!=x||r.Top!=y)&&!Desktop.SetWindowPos(c.Window,IntPtr.Zero,x,y,0,0,MoveOnly)){cards.Remove(c);continue;}
             c.Placed=dest;offsets[screen.DeviceName]=y+height+gap;
         }
         if(cards.Count==0)timer.Stop();else if(!timer.IsEnabled)timer.Start();
@@ -162,7 +162,7 @@ internal sealed class NotificationPlacement : IDisposable {
         foreach(var c in cards){
             Desktop.Rect r;
             if(Bounds(c,out r)&&r.Left==c.Placed.X&&r.Top==c.Placed.Y)
-                SetWindowPos(c.Window,IntPtr.Zero,c.Original.X,c.Original.Y,0,0,MoveOnly);
+                Desktop.SetWindowPos(c.Window,IntPtr.Zero,c.Original.X,c.Original.Y,0,0,MoveOnly);
         }
         cards.Clear();
     }

@@ -3,9 +3,11 @@ AppId=LumaDock
 Uninstallable=not PortableUpdate
 AppName=Chino Docker design
 SetupIconFile=Chino Docker design.ico
-AppVerName=Chino Docker design v2.3.4
-AppVersion=2.3.4
-VersionInfoVersion=2.3.4.0
+AppVerName=Chino Docker design v2.3.5
+AppVersion=2.3.5
+VersionInfoVersion=2.3.5.0
+VersionInfoProductTextVersion=2.3.5
+UninstallDisplayName=Chino Docker design v2.3.5
 DefaultDirName={autopf}\Chino Docker design
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -46,6 +48,10 @@ Source: "x86\Chino Docker design.exe"; DestDir: "{app}"; Flags: ignoreversion; C
 
 Source: "ChinoDesktopRecovery.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: Use64Files
 Source: "x86\ChinoDesktopRecovery.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not Use64Files
+Source: "Microsoft.Web.WebView2.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Microsoft.Web.WebView2.Wpf.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: Use64Files
+Source: "x86\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: not Use64Files
 Source: "LumaGenie.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: Use64Files
 Source: "x86\LumaGenie.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: not Use64Files
 Source: "ChinoShortcutStyle.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: Use64Files
@@ -166,7 +172,7 @@ begin
   MakeDemo(1, TourPages[0].ID, '开始菜单与启动台', '按 Windows 键或点击开始图标，输入应用名称即可搜索。点字母跳转到分组，点九宫格进入启动台。');
   MakeDemo(2, TourPages[1].ID, '启动、最小化与还原', '固定应用从对应图标展开。点击最小化时窗口收向 Dock，再点图标即可还原。可在设置中切回 Windows 动画。');
   MakeDemo(3, TourPages[2].ID, '顶部栏与控制中心', '从顶部栏打开网络、蓝牙、音频、亮度、电源和日历，点击箭头展开系统托盘。支持音量提示和聊天提醒。');
-  MakeDemo(4, TourPages[3].ID, '灵动岛', '点击灵动岛可以展开封面和播放控件。支持的播放器能在此暂停、切歌和调整进度。');
+  MakeDemo(4, TourPages[3].ID, '灵动岛', '点按灵动岛展开播放控件。右键或长按打开更多工具，使用控制中心、天气和 AI 助手。');
   MakeDemo(5, TourPages[4].ID, '桌面图标与留白', '为 Dock 留出桌面空间并居中显示长标签。双击桌面空白处可隐藏或显示图标，菜单中可恢复原排列。');
   MakeDemo(6, TourPages[5].ID, '独立开关与登录启动', '从 Dock 中的“…”打开“设置”，可分别调整四个面板的玻璃外观，并在“启动与维护”选择普通或优先启动。关闭 Dock 后仍可从开始菜单打开设置。');
 end;

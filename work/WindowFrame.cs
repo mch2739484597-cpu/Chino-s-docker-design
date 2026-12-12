@@ -7,18 +7,29 @@ using System.Runtime.InteropServices;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
+// Copy BGRX rows without assuming a locked crop fills its native scan line.
+internal static class Rgb32 {
+    internal static byte[] Read(Bitmap image){
+        var bits=image.LockBits(new Rectangle(Point.Empty,image.Size),ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        try{return Rows(bits,0,bits.Height);}finally{image.UnlockBits(bits);}
+    }
+    internal static byte[] Rows(BitmapData bits,int first,int count){
+        if(first<0||count<0||first>bits.Height-count)throw new ArgumentOutOfRangeException();
+        int pitch=checked(bits.Width*4);
+        var pixels=new byte[checked(pitch*count)];
+        var start=IntPtr.Add(bits.Scan0,checked(first*bits.Stride));
+        if(bits.Stride==pitch)Marshal.Copy(start,pixels,0,pixels.Length);
+        else for(int y=0;y<count;y++)Marshal.Copy(IntPtr.Add(start,y*bits.Stride),pixels,y*pitch,pitch);
+        return pixels;
+    }
+}
+
 internal sealed class WindowFrame {
-    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
-    [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr window,out uint affinity);
-    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr window);
-    [DllImport("user32.dll")]static extern IntPtr GetDC(IntPtr window);
-    [DllImport("user32.dll")]static extern int ReleaseDC(IntPtr window,IntPtr dc);
-    [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(Point point);
-    [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr w,uint mode);
     [DllImport("gdi32.dll")]static extern int SetStretchBltMode(IntPtr dc,int mode);
     [DllImport("gdi32.dll")]static extern bool StretchBlt(IntPtr dest,int dx,int dy,int dw,int dh,IntPtr source,int sx,int sy,int sw,int sh,uint rop);
     [DllImport("dwmapi.dll",EntryPoint="DwmGetWindowAttribute")]
     static extern int VisibleBounds(IntPtr h,int attribute,out Desktop.Rect bounds,int bytes);
+    internal static IntPtr VisibleRootAt(Point point){return Desktop.GetAncestor(Desktop.WindowFromPoint(point),2);}
     readonly byte[] storage;
     readonly bool compressed;
     internal int StoredBytes {get{return storage.Length;}}
@@ -69,7 +80,7 @@ internal sealed class WindowFrame {
         return tid==ThreadId && pid==ProcessId;
     }
     internal static bool Allowed(IntPtr h) {
-        uint affinity;return !GetWindowDisplayAffinity(h,out affinity)||affinity==0;
+        uint affinity;return !Desktop.GetWindowDisplayAffinity(h,out affinity)||affinity==0;
     }
     internal bool SameDisplayLayout(IntPtr h){
         return System.Windows.Forms.Screen.FromHandle(h).Bounds==displayAtCapture;
@@ -97,6 +108,15 @@ internal sealed class WindowFrame {
         public int Size,Flags,Show;public System.Drawing.Point Min,Max;public Desktop.Rect Normal;
     }
     [DllImport("user32.dll")]static extern bool GetWindowPlacement(IntPtr h,ref Placement placement);
+    internal static void RequestRestorePaint(IntPtr h){
+        // Invalidate asynchronously. Never send a blocking paint or resize
+        // another process while the restored client is behind the old scene.
+        Desktop.RedrawWindow(h,IntPtr.Zero,IntPtr.Zero,0x0001|0x0080); // RDW_INVALIDATE | RDW_ALLCHILDREN
+    }
+    internal static bool RestoresMaximized(IntPtr h){
+        var p=new Placement{Size=Marshal.SizeOf(typeof(Placement))};
+        return GetWindowPlacement(h,ref p)&&(p.Flags&2)!=0;
+    }
     internal static Rectangle DisplayBounds(IntPtr h) {
         if(!Desktop.IsIconic(h)){
             Desktop.Rect r;
@@ -112,7 +132,7 @@ internal sealed class WindowFrame {
         return bounds;
     }
     internal static WindowFrame Capture(IntPtr h,WindowFrame previous=null,bool clientOnly=false,bool fullSize=false) {
-        if(!Allowed(h)||Desktop.IsIconic(h)||!Desktop.IsWindowVisible(h)||IsHungAppWindow(h))return null;
+        if(!Allowed(h)||Desktop.IsIconic(h)||!Desktop.IsWindowVisible(h)||Desktop.IsHungAppWindow(h))return null;
         int pid;uint tid=Desktop.GetWindowThreadProcessId(h,out pid);
         Desktop.Rect outer;
         if(!Desktop.GetWindowRect(h,out outer))return null;
@@ -142,7 +162,7 @@ internal sealed class WindowFrame {
                         if(covered){
                             if(previous!=null&&previous.Bounds==crop&&previous.SameWindow(h)&&(!fullSize||previous.Texture==crop.Size)){
                                 previous.Draw(graphics,localCrop);
-                            }else {var dc=graphics.GetHdc();try{PrintWindow(h,dc,2);}finally{graphics.ReleaseHdc(dc);}}
+                            }else {var dc=graphics.GetHdc();try{Desktop.PrintWindow(h,dc,2);}finally{graphics.ReleaseHdc(dc);}}
                         }
                         using(var matrix=new System.Drawing.Drawing2D.Matrix()){
                             foreach(var rect in region.GetRegionScans(matrix)){
@@ -153,7 +173,7 @@ internal sealed class WindowFrame {
                     }
                 }else{
                     var dc=graphics.GetHdc();
-                    try{if(!PrintWindow(h,dc,2))return null;}finally{graphics.ReleaseHdc(dc);}
+                    try{if(!Desktop.PrintWindow(h,dc,2))return null;}finally{graphics.ReleaseHdc(dc);}
                 }
             }
             if(!Allowed(h))return null;
@@ -182,11 +202,7 @@ internal sealed class WindowFrame {
                     int r=first>>16,g=(first>>8)&255,b=first&255;
                     if(Math.Max(r,Math.Max(g,b))<25||Math.Min(r,Math.Min(g,b))>232)return null;
                 }
-                int pitch=texture.Width*4;
-                var pixels=new byte[pitch*texture.Height];
-                if(bits.Stride==pitch)Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);
-                else for(int y=0;y<texture.Height;y++)Marshal.Copy(IntPtr.Add(bits.Scan0,y*bits.Stride),pixels,y*pitch,pitch);
-                return new WindowFrame(pixels,crop,texture,pid,tid);
+                return new WindowFrame(Rgb32.Rows(bits,0,texture.Height),crop,texture,pid,tid);
             } finally{source.UnlockBits(bits);}
             }
         }
@@ -199,26 +215,22 @@ internal sealed class WindowFrame {
         var bounds=DisplayBounds(h);bounds.Intersect(System.Windows.Forms.Screen.FromHandle(h).Bounds);
         if(tid==0||bounds.Width<24||bounds.Height<24)return null;
         var middle=new Point(bounds.Left+bounds.Width/2,bounds.Top+bounds.Height/2);
-        if(GetAncestor(WindowFromPoint(middle),2)!=h)return null;
+        if(VisibleRootAt(middle)!=h)return null;
         long area=(long)bounds.Width*bounds.Height;
         if(area>18000000)return null;
         double ratio=fullSize?1:Math.Min(1,Math.Sqrt(420000.0/area));
         var size=new Size(Math.Max(1,(int)(bounds.Width*ratio)),Math.Max(1,(int)(bounds.Height*ratio)));
         using(var bitmap=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppRgb)){
             using(var graphics=Graphics.FromImage(bitmap)){
-                var dc=GetDC(IntPtr.Zero);if(dc==IntPtr.Zero)return null;
+                var dc=Desktop.GetDC(IntPtr.Zero);if(dc==IntPtr.Zero)return null;
                 var dest=graphics.GetHdc();
                 try{
                     SetStretchBltMode(dest,3);
                     if(!StretchBlt(dest,0,0,size.Width,size.Height,dc,bounds.X,bounds.Y,bounds.Width,bounds.Height,0xcc0020))return null;
-                }finally{graphics.ReleaseHdc(dest);ReleaseDC(IntPtr.Zero,dc);}
+                }finally{graphics.ReleaseHdc(dest);Desktop.ReleaseDC(IntPtr.Zero,dc);}
             }
-            if(Desktop.IsIconic(h)||!Allowed(h)||GetAncestor(WindowFromPoint(middle),2)!=h)return null;
-            var data=bitmap.LockBits(new Rectangle(Point.Empty,size),ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-            try{
-                var pixels=new byte[size.Width*size.Height*4];Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
-                return new WindowFrame(pixels,bounds,size,pid,tid);
-            }finally{bitmap.UnlockBits(data);}
+            if(Desktop.IsIconic(h)||!Allowed(h)||VisibleRootAt(middle)!=h)return null;
+            return new WindowFrame(Rgb32.Read(bitmap),bounds,size,pid,tid);
         }
     }
     internal void Draw(Graphics graphics,Rectangle target){
