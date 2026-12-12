@@ -10,6 +10,7 @@ internal static class FullscreenSession {
         internal uint Thread;
         internal int Process;
         internal int WindowedSince;
+        internal bool Game;
     }
     static readonly Dictionary<IntPtr,Entry> sessions=new Dictionary<IntPtr,Entry>();
     static readonly object gate=new object();
@@ -19,8 +20,6 @@ internal static class FullscreenSession {
     static bool repaintAfterGame;
     static int frontSince;
     static readonly int ownPid=System.Diagnostics.Process.GetCurrentProcess().Id;
-    [DllImport("user32.dll")]static extern bool RedrawWindow(IntPtr window,IntPtr rect,IntPtr region,uint flags);
-    [DllImport("user32.dll")]static extern bool IsZoomed(IntPtr window);
     internal static bool NativePresentation(IntPtr window){
         lock(gate){
             Entry entry;
@@ -29,6 +28,29 @@ internal static class FullscreenSession {
             if(Desktop.GetWindowThreadProcessId(window,out pid)==entry.Thread&&pid==entry.Process)return true;
             sessions.Remove(window);return false;
         }
+    }
+    // A custom, resizable maximized frame can have been classified as a
+    // presentation immediately before minimization. Keep the game/exclusive
+    // decision even though the minimized HWND no longer owns the foreground.
+    internal static bool UseNativeSwitch(IntPtr window){
+        if(!NativePresentation(window))return false;
+        if(!Desktop.IsIconic(window))return true;
+        lock(gate){
+            Entry entry;
+            if(!sessions.TryGetValue(window,out entry)||entry.Game)return true;
+        }
+        const int resizeAndMaximize=0x40000|0x10000;
+        return (Desktop.GetWindowLong(window,-16)&resizeAndMaximize)!=resizeAndMaximize &&
+               !WindowFrame.RestoresMaximized(window);
+    }
+    internal static bool AllowsTaskbarReveal(IntPtr window){
+        if(DesktopIcons.Exclusive(window)||ForegroundGameCoversMonitor(window))return false;
+        if(!NativePresentation(window))return true;
+        // A maximized custom frame can cover every monitor pixel. The historical
+        // presentation flag may also survive briefly after leaving real full screen.
+        if(Desktop.IsZoomed(window))return true;
+        const int resizeAndMaximize=0x40000|0x10000;
+        return (Desktop.GetWindowLong(window,-16)&resizeAndMaximize)==resizeAndMaximize;
     }
     internal static bool ForegroundGameCoversMonitor(IntPtr window){
         if(window==IntPtr.Zero||System.Threading.Interlocked.CompareExchange(ref foregroundGame,IntPtr.Zero,IntPtr.Zero)!=window)return false;
@@ -58,7 +80,7 @@ internal static class FullscreenSession {
         }
         bool exclusive=DesktopIcons.Exclusive(window);
         bool game=ForegroundGameCoversMonitor(window)||exclusive;
-        bool full=game||(!IsZoomed(window)&&DesktopIcons.Fullscreen(window));
+        bool full=game||(!Desktop.IsZoomed(window)&&DesktopIcons.Fullscreen(window));
         if(game){
             repaintAfterGame=true;frontSince=Environment.TickCount;
         }else if(repaintAfterGame&&!full&&pid!=ownPid&&Desktop.IsWindowVisible(window)&&
@@ -70,7 +92,7 @@ internal static class FullscreenSession {
                 // The launcher can retain invalid child surfaces after the display mode changes.
                 // Let its UI repaint asynchronously using its own current layout and DPI.
                 repaintAfterGame=false;
-                RedrawWindow(window,IntPtr.Zero,IntPtr.Zero,0x481);
+                Desktop.RedrawWindow(window,IntPtr.Zero,IntPtr.Zero,0x481);
             }
         }
         lock(gate){
@@ -78,6 +100,7 @@ internal static class FullscreenSession {
             if(entry!=null&&(entry.Thread!=thread||entry.Process!=pid)){sessions.Remove(window);entry=null;}
             if(full){
                 if(entry==null)sessions[window]=entry=new Entry{Thread=thread,Process=pid};
+                entry.Game=game;
                 entry.WindowedSince=0;
             }else if(entry!=null){
                 int now=Environment.TickCount;

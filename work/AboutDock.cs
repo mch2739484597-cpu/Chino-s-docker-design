@@ -9,6 +9,7 @@ internal static class AboutDock {
         var asm=typeof(AboutDock).Assembly;
         var window=new Window{Title="关于 Chino Docker design",Owner=owner,WindowStartupLocation=WindowStartupLocation.CenterOwner,
             Width=Math.Min(620,SystemParameters.WorkArea.Width),Height=Math.Min(510,SystemParameters.WorkArea.Height),FontFamily=owner.FontFamily};
+        GlassScroll.Apply(window.Resources,true);
         var panel=new DockPanel{Margin=new Thickness(18)};
         var header=new StackPanel();
         header.Children.Add(new TextBlock{Text="Chino Docker design  "+new Version(RunLog.Version).ToString(3),FontSize=20,FontWeight=FontWeights.SemiBold});

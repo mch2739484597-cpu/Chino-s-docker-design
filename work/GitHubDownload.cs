@@ -35,7 +35,7 @@ internal static class GitHubDownload {
         if (stream.CanTimeout) stream.ReadTimeout = 15000;
         return stream;
     }
-    static Sample Probe(GitHubNetwork network, GitHubNetwork.Route route, long size, CancellationToken token) {
+    static Sample Probe(GitHubNetwork network, GitHubNetwork.Route route, long size, CancellationToken token, bool pe) {
         int count = (int)Math.Min(SampleBytes, size);
         var clock = Stopwatch.StartNew();
         return network.Get(route, 0, count - 1, 7000, token, response => {
@@ -52,8 +52,9 @@ internal static class GitHubDownload {
                     if (at == warm) warmSeconds = clock.Elapsed.TotalSeconds;
                 }
             }
-            if (data.Length < 4 || data[0] != 0x50 || data[1] != 0x4b || data[2] != 3 || data[3] != 4)
-                throw new InvalidDataException("线路未返回 Windows ZIP");
+            if (data.Length < 4 || (pe ? data[0] != 0x4d || data[1] != 0x5a :
+                data[0] != 0x50 || data[1] != 0x4b || data[2] != 3 || data[3] != 4))
+                throw new InvalidDataException("线路未返回预期的发布文件");
             double seconds = clock.Elapsed.TotalSeconds;
             // Account for setup once and project the rest from payload throughput, not time to first byte alone.
             double payloadRate = (count - warm) / Math.Max(.002, seconds - warmSeconds);
@@ -61,12 +62,12 @@ internal static class GitHubDownload {
                 EstimatedSeconds = seconds + (size - count) / payloadRate };
         });
     }
-    internal static List<Sample> Measure(GitHubNetwork network, List<GitHubNetwork.Route> routes, long size) {
+    internal static List<Sample> Measure(GitHubNetwork network, List<GitHubNetwork.Route> routes, long size, bool pe = false) {
         var results = new List<Sample>();
         using (var stop = new CancellationTokenSource()) {
             var token = stop.Token;
             var pending = routes.Select(route => Task.Run(() => {
-                try { return Probe(network, route, size, token); }
+                try { return Probe(network, route, size, token, pe); }
                 catch (Exception e) { if (!token.IsCancellationRequested && !GitHubNetwork.NetworkError(e)) throw; return null; }
             })).ToList();
             var clock = Stopwatch.StartNew();
@@ -156,12 +157,15 @@ internal static class GitHubDownload {
     }
     internal static void Fetch(GitHubNetwork network, GitHubUpdates.Release release, string path, string digest, Action<string> progress) {
         GitHubUpdates.RequireAsset(release);
-        long size = release.Windows.size;
         var routes = network.Routes(release, network.OfficialRoute, network.Accelerate);
+        FetchVerified(network, routes, release.Windows.size, path, digest, progress, false);
+    }
+    internal static void FetchVerified(GitHubNetwork network, List<GitHubNetwork.Route> routes, long size, string path,
+                                       string digest, Action<string> progress, bool pe, bool component = false) {
         List<Sample> ranked = new List<Sample>();
         if (network.Accelerate) {
             if (progress != null) progress("正在比较 GitHub 与加速线路的下载速度…");
-            ranked = Measure(network, routes, size);
+            ranked = Measure(network, routes, size, pe);
         }
         // A slow handshake or a server declining a probe can still permit a normal download.
         ranked.AddRange(routes.Where(r => !ranked.Any(s => s.Route == r)).Select(r => new Sample { Route = r }).ToArray());
@@ -192,9 +196,10 @@ internal static class GitHubDownload {
                 if (!GitHubNetwork.NetworkError(e)) throw;
                 last = e;
                 RunLog.Error("update.route.failed", e);
-                if (progress != null) progress(route.Name + " 未能取得完整更新包，正在尝试下一条线路…");
+                if (progress != null && i + 1 < ranked.Count) progress(route.Name + " 未能取得完整文件，正在尝试下一条线路…");
             }
         }
+        if (component) throw new IOException("未能下载通过校验的组件，请检查网络或更换下载线路后重试。", last);
         throw new IOException("可用线路均未取得通过校验的更新包。可点击「一键修复 GitHub 直连」后重试。", last);
     }
 }

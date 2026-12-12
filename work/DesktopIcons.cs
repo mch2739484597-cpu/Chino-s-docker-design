@@ -17,19 +17,14 @@ internal sealed class DesktopIcons : IDisposable {
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string module);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(XY point);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr w,int flags);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32.dll")] static extern int GetMessageTime();
     [DllImport("user32.dll")] static extern uint GetDoubleClickTime();
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr w,int cmd);
-    [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr w,IntPtr rect,IntPtr region,uint flags);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr w,string name,IntPtr value);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr w,string name);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr w,string name);
     const string Owner="LumaDock.HiddenIcons.Owner";
     internal static bool RecoverOwned(IntPtr list,int pid){
-        if(GetProp(list,Owner).ToInt64()!=pid)return false;
-        RemoveProp(list,Owner);
+        if(Desktop.GetProp(list,Owner).ToInt64()!=pid)return false;
+        Desktop.RemoveProp(list,Owner);
         return true;
     }
     readonly HwndSource source;
@@ -81,11 +76,9 @@ internal sealed class DesktopIcons : IDisposable {
         return (Desktop.GetWindowLong(h,-16)&0xc00000)!=0xc00000&&
             r.Left<=b.Left+1&&r.Right>=b.Right-1&&r.Top<=b.Top+1&&r.Bottom>=b.Bottom-1;
     }
-    static void MaskShellTap(){keybd_event(0xe8,0,0,RemapTag);keybd_event(0xe8,0,2,RemapTag);}
+    static void MaskShellTap(){Desktop.keybd_event(0xe8,0,0,RemapTag);Desktop.keybd_event(0xe8,0,2,RemapTag);}
     const int StartHotkey=0x4c31;
     const byte MenuSignal=0xe8;
-    [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr h,int id,uint modifiers,uint key);
-    [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr h,int id);
     bool registeredSignal,startPending;
     int pendingTap;
     async void DispatchStart(bool masked){
@@ -93,7 +86,7 @@ internal sealed class DesktopIcons : IDisposable {
         if(!registeredSignal){toggleStart();return;}
         int tap=++pendingTap;
         // Waiting for the physical release keeps this signal outside the Win chord.
-        for(int i=0;i<8&&(GetAsyncKeyState(0x5b)<0||GetAsyncKeyState(0x5c)<0);i++)
+        for(int i=0;i<8&&(Desktop.GetAsyncKeyState(0x5b)<0||Desktop.GetAsyncKeyState(0x5c)<0);i++)
             await System.Threading.Tasks.Task.Delay(5);
         // A complete tap already queued before our timer fired can open the shell
         // after Win-up. Let that activation finish before Windows grants Dock focus.
@@ -110,7 +103,7 @@ internal sealed class DesktopIcons : IDisposable {
         }
         if(tap!=pendingTap||!DockEnabled)return;
         startPending=true;
-        keybd_event(MenuSignal,0,0,RemapTag);keybd_event(MenuSignal,0,2,RemapTag);
+        Desktop.keybd_event(MenuSignal,0,0,RemapTag);Desktop.keybd_event(MenuSignal,0,2,RemapTag);
         await System.Threading.Tasks.Task.Delay(100);
         if(tap==pendingTap&&startPending){startPending=false;if(DockEnabled)toggleStart();}
     }
@@ -123,8 +116,6 @@ internal sealed class DesktopIcons : IDisposable {
     }
     internal Action<int> OverviewRequested;
     static readonly UIntPtr RemapTag=new UIntPtr(0x4c554d41u);
-    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
-    [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr tag);
     [StructLayout(LayoutKind.Sequential)]struct KeyEvent{public int Key,Scan,Flags,Time;public UIntPtr Tag;}
     static long shellShortcutAt;
     internal static bool RecentShellShortcut {get{return DateTime.UtcNow.Ticks-System.Threading.Interlocked.Read(ref shellShortcutAt)<TimeSpan.TicksPerSecond;}}
@@ -134,7 +125,7 @@ internal sealed class DesktopIcons : IDisposable {
             if(key.Tag!=RemapTag){
                 bool down=msg.ToInt32()==0x100||msg.ToInt32()==0x104;
                 bool win=key.Key==0x5b||key.Key==0x5c;
-                if(win||down&&(key.Key==0x1b&&GetAsyncKeyState(0x11)<0||heldWin!=0||nativeWin!=0))
+                if(win||down&&(key.Key==0x1b&&Desktop.GetAsyncKeyState(0x11)<0||heldWin!=0||nativeWin!=0))
                     System.Threading.Interlocked.Exchange(ref shellShortcutAt,DateTime.UtcNow.Ticks);
                 // Decide on the first down. The foreground can change while Win is held.
                 if(win){
@@ -148,13 +139,13 @@ internal sealed class DesktopIcons : IDisposable {
                 if(key.Key==9&&!overviewTab&&(nativeWin!=0||Fullscreen(Desktop.GetForegroundWindow())))
                     return CallNextHookEx(keyHook,code,msg,data);
                 if(down)InterruptLaunch();
-                if(down&&(key.Key==0x5d||(key.Key==0x79&&GetAsyncKeyState(0x10)<0)))StartMenu(Desktop.GetForegroundWindow());
+                if(down&&(key.Key==0x5d||(key.Key==0x79&&Desktop.GetAsyncKeyState(0x10)<0)))StartMenu(Desktop.GetForegroundWindow());
                 if(watchingMenu&&!down&&(key.Key==13||key.Key==32||(key.Key>=0x30&&key.Key<=0x5a)))NotifyMenu(DesktopMenuSelected);
                 if(key.Key==9 && !down && overviewTab){overviewTab=false;return new IntPtr(1);}
                 if(DockEnabled && key.Key==9 && down && OverviewRequested!=null &&
-                   GetAsyncKeyState(0x11)>=0 && (heldWin!=0 || (key.Flags&0x20)!=0 || GetAsyncKeyState(0x12)<0)){
+                   Desktop.GetAsyncKeyState(0x11)>=0 && (heldWin!=0 || (key.Flags&0x20)!=0 || Desktop.GetAsyncKeyState(0x12)<0)){
                     if(!overviewTab){
-                        int direction=heldWin!=0?0:GetAsyncKeyState(0x10)<0?-1:1;
+                        int direction=heldWin!=0?0:Desktop.GetAsyncKeyState(0x10)<0?-1:1;
                         overviewTab=true;chord=true;MaskShellTap();
                         source.Dispatcher.BeginInvoke(new Action(()=>OverviewRequested(direction)));
                     }
@@ -162,20 +153,21 @@ internal sealed class DesktopIcons : IDisposable {
                 }
                 if(BarEnabled && volumeKey!=null && key.Key>=0xad && key.Key<=0xaf && heldWin==0){
                     if(down && (key.Key!=0xad || !muteHeld)){
-                        int volumeCommand=key.Key;
-                        source.Dispatcher.BeginInvoke(new Action(()=>volumeKey(volumeCommand)));
+                        // The sink queues to the audio worker. Never wait on the Dock dispatcher.
+                        try{volumeKey(key.Key);}
+                        catch(Exception){return CallNextHookEx(keyHook,code,msg,data);}
                     }
                     if(key.Key==0xad)muteHeld=down;
                     return new IntPtr(1);
                 }
                 if(DockEnabled&&(key.Key==0x5b||key.Key==0x5c)){
                     if(down && heldWin==0){
-                        heldWin=key.Key;maskedWin=false;chord=GetAsyncKeyState(0x10)<0||GetAsyncKeyState(0x11)<0||GetAsyncKeyState(0x12)<0;
+                        heldWin=key.Key;maskedWin=false;chord=Desktop.GetAsyncKeyState(0x10)<0||Desktop.GetAsyncKeyState(0x11)<0||Desktop.GetAsyncKeyState(0x12)<0;
                         // Explorer must see Win-down before the neutral key masks its bare-Win menu.
                         var mask=new DispatcherTimer(DispatcherPriority.Send,mouseLoop){Interval=TimeSpan.FromMilliseconds(5)};
                         int pressed=key.Key;
                         mask.Tick+=(s,e)=>{
-                            if(heldWin==pressed&&GetAsyncKeyState(pressed)<0&&!chord){MaskShellTap();maskedWin=true;}
+                            if(heldWin==pressed&&Desktop.GetAsyncKeyState(pressed)<0&&!chord){MaskShellTap();maskedWin=true;}
                             mask.Stop();
                         };
                         mask.Start();
@@ -193,11 +185,11 @@ internal sealed class DesktopIcons : IDisposable {
         return CallNextHookEx(keyHook,code,msg,data);
     }
     internal static void NewDesktop(){
-        keybd_event(0x5b,0,0,RemapTag);keybd_event(0x11,0,0,RemapTag);keybd_event(0x44,0,0,RemapTag);
-        keybd_event(0x44,0,2,RemapTag);keybd_event(0x11,0,2,RemapTag);keybd_event(0x5b,0,2,RemapTag);
+        Desktop.keybd_event(0x5b,0,0,RemapTag);Desktop.keybd_event(0x11,0,0,RemapTag);Desktop.keybd_event(0x44,0,0,RemapTag);
+        Desktop.keybd_event(0x44,0,2,RemapTag);Desktop.keybd_event(0x11,0,2,RemapTag);Desktop.keybd_event(0x5b,0,2,RemapTag);
     }
     internal static void NativeVolumeKey(int key){
-        keybd_event((byte)key,0,0,RemapTag);keybd_event((byte)key,0,2,RemapTag);
+        Desktop.keybd_event((byte)key,0,0,RemapTag);Desktop.keybd_event((byte)key,0,2,RemapTag);
     }
     internal event Action DesktopMenuOpened,DesktopMenuSelected,DesktopMenuCancelled;
     bool watchingMenu;
@@ -207,7 +199,7 @@ internal sealed class DesktopIcons : IDisposable {
     internal Action DesktopDropped;
     bool desktopPress;
     XY dragStart;
-    static bool DesktopRoot(IntPtr root){string cls=Class(root);return cls=="Progman"||cls=="WorkerW";}
+    internal static bool DesktopRoot(IntPtr root){string cls=Class(root);return cls=="Progman"||cls=="WorkerW";}
     void NotifyMenu(Action action){if(action!=null)source.Dispatcher.BeginInvoke(action);}
     void StartMenu(IntPtr root){
         watchingMenu=DockEnabled&&DesktopRoot(root);
@@ -225,7 +217,7 @@ internal sealed class DesktopIcons : IDisposable {
         fadeTimer.Tick+=FadeFrame;
         this.source=source;dockHandle=source.Handle;callback=ObserveClick;
         if(toggleStart!=null){
-            registeredSignal=RegisterHotKey(dockHandle,StartHotkey,0,MenuSignal);
+            registeredSignal=Desktop.RegisterHotKey(dockHandle,StartHotkey,0,MenuSignal);
             if(registeredSignal)source.AddHook(OnStartSignal);
         }
         using(var ready=new System.Threading.ManualResetEvent(false)){
@@ -243,8 +235,8 @@ internal sealed class DesktopIcons : IDisposable {
         IntPtr result=IntPtr.Zero;
         Desktop.EnumWindows(delegate(IntPtr w,IntPtr unused){
             string cls=Class(w);if(cls!="WorkerW"&&cls!="Progman")return true;
-            var view=FindWindowEx(w,IntPtr.Zero,"SHELLDLL_DefView",null);
-            if(view!=IntPtr.Zero)result=FindWindowEx(view,IntPtr.Zero,"SysListView32",null);
+            var view=Desktop.FindWindowEx(w,IntPtr.Zero,"SHELLDLL_DefView",null);
+            if(view!=IntPtr.Zero)result=Desktop.FindWindowEx(view,IntPtr.Zero,"SysListView32",null);
             return result==IntPtr.Zero;
         },IntPtr.Zero);return result;
     }
@@ -442,17 +434,17 @@ internal sealed class DesktopIcons : IDisposable {
         IntPtr list=List();
         if(list==IntPtr.Zero)return;
         bool visible=Desktop.IsWindowVisible(list);
-        if(!visible && GetProp(list,Owner)!=new IntPtr(pid))return;
+        if(!visible && Desktop.GetProp(list,Owner)!=new IntPtr(pid))return;
         // Capture the current composited frame first, even when reversing a fade.
         var previous=fading;fading=null;fadeTimer.Stop();
         try{if(DockSettings.AnimationsEnabled)fading=CaptureIcons(list,visible);}catch(Exception){}
         if(previous!=null)previous.Dispose();
         if(visible){
-            if(!SetProp(list,Owner,new IntPtr(pid))){StopFade();return;}
+            if(!Desktop.SetProp(list,Owner,new IntPtr(pid))){StopFade();return;}
             ShowWindow(list,0);
         }else{
             ShowWindow(list,8);RecoverOwned(list,pid);
-            RedrawWindow(list,IntPtr.Zero,IntPtr.Zero,0x0181);
+            Desktop.RedrawWindow(list,IntPtr.Zero,IntPtr.Zero,0x0181);
         }
         // Explorer repaints the restored rows over several compositor frames.
         revealLead=visible?0:190;
@@ -465,7 +457,7 @@ internal sealed class DesktopIcons : IDisposable {
     }
     public void Dispose(){
         ++pendingTap;startPending=false;
-        if(registeredSignal){UnregisterHotKey(dockHandle,StartHotkey);source.RemoveHook(OnStartSignal);registeredSignal=false;}
+        if(registeredSignal){Desktop.UnregisterHotKey(dockHandle,StartHotkey);source.RemoveHook(OnStartSignal);registeredSignal=false;}
         RestoreVisibility();
         if(registered)mouseLoop.BeginInvokeShutdown(DispatcherPriority.Send);
     }

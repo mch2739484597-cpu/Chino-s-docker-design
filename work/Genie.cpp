@@ -99,7 +99,7 @@ extern "C" __declspec(dllexport) HRESULT DrawGenie(const BYTE* bgra,int width,in
     // must present its first frame at full opacity before we minimize the app.
     const BOOL disableSystemTransition=TRUE;
     DwmSetWindowAttribute(host.h,DWMWA_TRANSITIONS_FORCEDISABLED,&disableSystemTransition,sizeof(disableSystemTransition));
-    SetLayeredWindowAttributes(host.h,0,255,LWA_ALPHA);
+    if(!SetLayeredWindowAttributes(host.h,0,255,LWA_ALPHA) && *direction==1)return E_FAIL;
 
     DXGI_SWAP_CHAIN_DESC1 desc={};
     desc.Width=w;desc.Height=h;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
@@ -143,6 +143,7 @@ extern "C" __declspec(dllexport) HRESULT DrawGenie(const BYTE* bgra,int width,in
     float data[8]={float(src.left-area.left),float(src.top-area.top),float(src.right-area.left),
         float(src.bottom-area.top),float(dock.x-area.left),float(dock.y-area.top),0,0};
     double phase=*direction==1?1:0,last=0;
+    double typicalStep=1.0/60;
     float samples[512]={};int count=0;
     const float clear[4]={};
     DXGI_FRAME_STATISTICS prev={};
@@ -156,17 +157,33 @@ extern "C" __declspec(dllexport) HRESULT DrawGenie(const BYTE* bgra,int width,in
         if(last) {
             double dt=now-last;
             if(metrics && count<512)samples[count++]=float(dt*1000);
+            // The first expansion frame is transparent. A delayed next
+            // present must not jump straight from that frame to full size.
+            if(mode==1){
+                // Track actual presentation cadence. On a high-refresh panel
+                // a single 30 ms scheduling stall must not jump 7 frames.
+                dt=std::min(dt,std::min(.040,typicalStep*1.8));
+                typicalStep+=.20*(std::clamp(dt,1.0/360,.040)-typicalStep);
+            }
             phase=std::clamp(phase+(mode?-1:1)*dt/.36,0.,1.);
         }
         data[6]=float(phase);
         ctx->UpdateSubresource(gpu.constants.Get(),0,nullptr,data,0,0);
         ctx->OMSetRenderTargets(1,out.GetAddressOf(),nullptr);
         ctx->ClearRenderTargetView(out.Get(),clear);ctx->Draw(3,0);
+        // The host is deliberately hidden at the initial Present. A success
+        // status such as DXGI_STATUS_OCCLUDED is not a device failure.
         CHECK(chain->Present(1,0));
         if(!last){
             CHECK(gpu.composition->Commit());CHECK(gpu.composition->WaitForCommitCompletion());
             if(*direction==2)break;
-            SetWindowPos(host.h,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_SHOWWINDOW);
+            const BOOL shown=SetWindowPos(host.h,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_SHOWWINDOW);
+            if(mode==1){
+                // Leave the backdrop for the live-thumbnail fallback if the
+                // overlay never appeared. Start timing after its first commit.
+                if(!shown || !IsWindowVisible(host.h))return E_FAIL;
+                DwmFlush();
+            }
             if(prepared){
                 DwmFlush();DwmFlush();
                 if(*direction==2)break;
@@ -178,6 +195,7 @@ extern "C" __declspec(dllexport) HRESULT DrawGenie(const BYTE* bgra,int width,in
         } else {
             last=now;
             if(mode==1 && phase<=0){
+                if(*direction==2)break;
                 if(expanded)expanded();
                 if(app){
                     // Keep the final texture on screen until the restored window has a composed frame.

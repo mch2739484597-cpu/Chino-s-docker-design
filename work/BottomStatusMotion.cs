@@ -102,6 +102,10 @@ internal sealed partial class ShellBars {
                     double distance=(local.X-button.ActualWidth/2)/Math.Max(30,button.ActualWidth*.8);
                     // A two-line clock needs more room than a glyph. Keep adjacent controls legible.
                     double room=Math.Min(.56,12/Math.Max(1,item.Face.ActualWidth));
+                    if(IsEmbedded&&button==bottomLabels[time]){
+                        // Reserve five DIP on either side, including at maximum zoom.
+                        room=Math.Min(.10,Math.Max(0,(button.ActualWidth-10)/Math.Max(1,item.Face.ActualWidth)-1));
+                    }
                     target+=Math.Min(room,Dock.HoverMagnification(distance));
                 }
             }

@@ -2,12 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
 
 // The classic desktop view can inset the image within the shell item differently
 // from Windows 11. Match the unaffected part of the actual Explorer painting.
 internal sealed class DesktopIconFrame {
-    [DllImport("user32.dll")]static extern bool PrintWindow(IntPtr window,IntPtr dc,uint flags);
     readonly byte[] pixels;
     readonly int width,height;
     internal DesktopIconFrame(byte[] pixels,int width,int height){
@@ -18,14 +16,9 @@ internal sealed class DesktopIconFrame {
         using(var image=new Bitmap(width,height,PixelFormat.Format32bppRgb)){
             using(var graphics=Graphics.FromImage(image)){
                 var dc=graphics.GetHdc();
-                try{if(!PrintWindow(list,dc,3))return null;}finally{graphics.ReleaseHdc(dc);}
+                try{if(!Desktop.PrintWindow(list,dc,3))return null;}finally{graphics.ReleaseHdc(dc);}
             }
-            var bits=image.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
-            try{
-                var data=new byte[width*height*4];
-                Marshal.Copy(bits.Scan0,data,0,data.Length);
-                return new DesktopIconFrame(data,width,height);
-            }finally{image.UnlockBits(bits);}
+            return new DesktopIconFrame(Rgb32.Read(image),width,height);
         }
     }
     internal bool Locate(byte[] icon,int size,int badge,Point expected,int radius,out Point origin){

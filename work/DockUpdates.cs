@@ -10,6 +10,12 @@ using System.Windows.Controls;
 using Microsoft.Win32;
 
 internal static class DockUpdates {
+    static readonly string product=FileVersionInfo.GetVersionInfo(Assembly.GetExecutingAssembly().Location).ProductVersion??"";
+    internal static string CurrentLabel { get { return "v"+product.Replace("-beta."," 测试版 ").Replace("-beta"," 测试版"); } }
+    internal static bool CanUpdate(Version current,Version candidate,bool official){
+        // A stable GitHub build can supersede a beta with the same numeric version.
+        return candidate>current || (official&&candidate==current&&(product.EndsWith("-beta",StringComparison.Ordinal)||product.Contains("-beta.")));
+    }
     const string Key=@"Software\LumaDock\Updates";
     internal const string Package="Chino Docker design-Setup.exe";
     internal const string Index="ChinoDock.update";
@@ -20,9 +26,9 @@ internal static class DockUpdates {
     static string Source(){return (string)Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,"Source","")??"";}
     static bool Option(string name,bool fallback){return Convert.ToInt32(Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,name,null)??(fallback?1:0))!=0;}
     static void Save(string name,object value){using(var k=Registry.CurrentUser.CreateSubKey(Key))k.SetValue(name,value);}
-    static GitHubNetwork Network(){
+    internal static GitHubNetwork Network(bool? accelerate=null){
         object route=Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,"OfficialRoute",0);
-        return new GitHubNetwork(Option("Accelerate",true),route is int?(int)route:0);
+        return new GitHubNetwork(accelerate??Option("Accelerate",true),route is int?(int)route:0);
     }
     static void Report(string value){status=value;if(Changed!=null)Changed(value);}
     internal static async void Startup(){
@@ -136,7 +142,7 @@ internal static class DockUpdates {
         var panel=new StackPanel{Margin=new Thickness(18)};
         dialog.Content=panel;
         panel.Children.Add(new TextBlock{Text="更新至 v"+next.ToString(3)+"？",FontSize=18,FontWeight=FontWeights.SemiBold});
-        panel.Children.Add(new TextBlock{Text="当前版本 v"+current.ToString(3)+"。更新后 Dock 将重新启动。",
+        panel.Children.Add(new TextBlock{Text="当前版本 "+CurrentLabel+"。更新后 Dock 将重新启动。",
             TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,16)});
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};
         var later=new Button{Content="暂不更新",IsCancel=true,MinWidth=76};
@@ -164,7 +170,7 @@ internal static class DockUpdates {
             }else hash=await Task.Run(()=>ReadIndex(folder,out version));
             if(!active())return;
             var current=new Version(FileVersionInfo.GetVersionInfo(Assembly.GetExecutingAssembly().Location).FileVersion.Trim());
-            if(version<=current){release=null;Report("当前已是最新版本 "+current.ToString(3));return;}
+            if(!CanUpdate(current,version,remote!=null)){release=null;Report("当前为 "+CurrentLabel+"，暂无新版。");return;}
             release=remote;
             if(remote!=null&&remote.Windows==null){Report("发现新版，发布者尚未上传 Windows 更新包");return;}
             Report("可更新至 v"+version.ToString(3));

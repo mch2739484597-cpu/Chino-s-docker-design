@@ -17,7 +17,7 @@ internal static partial class AudioStatus {
     [ComImport,Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IDeviceList{void GetCount(out uint count);void Item(uint index,out IDevice device);}
     [StructLayout(LayoutKind.Sequential)]struct PropertyKey{public Guid Format;public uint Index;}
-    [StructLayout(LayoutKind.Explicit,Size=24)]struct PropertyValue{[FieldOffset(0)]public ushort Type;[FieldOffset(8)]public IntPtr Text;}
+    [StructLayout(LayoutKind.Explicit,Size=24)]struct PropertyValue{[FieldOffset(0)]public ushort Type;[FieldOffset(8)]public IntPtr Text;[FieldOffset(8)]public uint Number;}
     [ComImport,Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IProperties{void GetCount(out uint count);void GetAt(uint index,out PropertyKey key);void GetValue(ref PropertyKey key,out PropertyValue value);}
     [DllImport("ole32.dll")]static extern int PropVariantClear(ref PropertyValue value);
@@ -29,7 +29,17 @@ internal static partial class AudioStatus {
         void GetPropertyValue();void SetPropertyValue();
         void SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)]string id,int role);
     }
-    internal sealed class Output{public string Id,Name;public bool Current;}
+    internal sealed class Output{public string Id,Name;public bool Current;public uint FormFactor=10;}
+    // PKEY_AudioEndpoint_FormFactor, VT_UI4. An endpoint without the optional
+    // property is still a usable output and gets a generic volume icon.
+    static uint OutputForm(IProperties properties){
+        var key=new PropertyKey{Format=new Guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"),Index=0};
+        try{
+            PropertyValue value;properties.GetValue(ref key,out value);
+            try{return value.Type==19?value.Number:10u;}
+            finally{PropVariantClear(ref value);}
+        }catch(COMException){return 10u;}
+    }
     internal static System.Collections.Generic.List<Output> Outputs(){
         var result=new System.Collections.Generic.List<Output>();
         var devices=(IDevices)new DeviceEnumerator();IDeviceList list=null;IDevice current=null;
@@ -43,7 +53,7 @@ internal static partial class AudioStatus {
                     list.Item(i,out device);string id;device.GetId(out id);device.OpenPropertyStore(0,out props);
                     var key=new PropertyKey{Format=new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"),Index=14};
                     PropertyValue value;props.GetValue(ref key,out value);
-                    try{if(value.Type==31)result.Add(new Output{Id=id,Name=Marshal.PtrToStringUni(value.Text),Current=id==active});}
+                    try{if(value.Type==31)result.Add(new Output{Id=id,Name=Marshal.PtrToStringUni(value.Text),Current=id==active,FormFactor=OutputForm(props)});}
                     finally{PropVariantClear(ref value);}
                 }finally{if(props!=null)Marshal.ReleaseComObject(props);if(device!=null)Marshal.ReleaseComObject(device);}
             }
@@ -81,21 +91,6 @@ internal static partial class AudioStatus {
             if(device!=null)Marshal.ReleaseComObject(device);
             if(devices!=null)Marshal.ReleaseComObject(devices);
         }
-    }
-    internal static int Adjust(int key,out bool muted){
-        bool silent=false;
-        int result=WithVolume(v=>{
-            float level;v.GetMasterVolumeLevelScalar(out level);v.GetMute(out silent);
-            if(key==0xad){
-                silent=!silent;v.SetMute(silent,IntPtr.Zero);
-            }else{
-                level=Math.Max(0,Math.Min(1,level+(key==0xaf?.02f:-.02f)));
-                v.SetMasterVolumeLevelScalar(level,IntPtr.Zero);
-                if(silent){v.SetMute(false,IntPtr.Zero);silent=false;}
-            }
-            v.GetMasterVolumeLevelScalar(out level);return (int)Math.Round(level*100);
-        });
-        muted=silent;return result;
     }
     static float lastAudible=.2f;
     internal static int ReadLevel(out bool muted){

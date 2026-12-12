@@ -1,35 +1,116 @@
 using System;
 using System.IO;
-using System.Drawing;
-using System.Drawing.Imaging;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
+using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
-using System.Threading;
 using System.Threading.Tasks;
+using Session=Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
+using Metadata=Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties;
+using Status=Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
-// The Windows NetEase client can publish SMTC track names without publishing a timeline.
-// Match its local now-playing list and operate the seek rail in its own playback window.
+// Only the player's Windows media session owns position and seek. The local
+// playing list can supply a missing duration or cover, never a position.
 internal sealed class CloudTimeline {
+    internal static bool IsPlayer(Session candidate){
+        try{return candidate!=null&&AudioStatus.MusicPlayerName(candidate.SourceAppUserModelId)=="网易云音乐";}
+        catch(Exception){return false;}
+    }
+
+    internal sealed class Snapshot {
+        internal TimeSpan First,Last,Position,Min,Max;
+        internal bool CanSeek,HasPosition;
+        internal int Rank {get{return !HasPosition?0:CanSeek?2:1;}}
+    }
+    internal static Snapshot Read(Session candidate){
+        try{
+            var state=candidate.GetPlaybackInfo();
+            if(state==null||state.PlaybackStatus!=Status.Playing&&state.PlaybackStatus!=Status.Paused)return null;
+            var t=candidate.GetTimelineProperties();
+            if(t==null)return null;
+            var first=t.StartTime;var last=t.EndTime;
+            if(last<=first){first=t.MinSeekTime;last=t.MaxSeekTime;}
+            if(first<TimeSpan.Zero||last<=first||(last-first).TotalSeconds>Int32.MaxValue)return null;
+            var min=t.MinSeekTime<first?first:t.MinSeekTime;
+            var max=t.MaxSeekTime>last?last:t.MaxSeekTime;
+            // InfLink-rs publishes once per second. A suspended publisher must
+            // not leave a frozen playing position or an actionable stale range.
+            bool stale=state.PlaybackStatus==Status.Playing&&t.LastUpdatedTime.Year>2000&&
+                (DateTimeOffset.UtcNow-t.LastUpdatedTime).TotalSeconds>8;
+            var pos=t.Position;
+            bool valid=!stale&&pos>=first&&pos<=last;
+            return new Snapshot{First=first,Last=last,Position=pos,Min=min,Max=max,HasPosition=valid,
+                CanSeek=valid&&max>min&&state.Controls.IsPlaybackPositionEnabled};
+        }catch(Exception){return null;}
+    }
+
+    internal static string SongId(Metadata props){
+        // InfLink-rs includes the NetEase track ID in the SMTC genre list.
+        try{
+            foreach(var value in props.Genres)
+                if(value!=null&&value.StartsWith("NCM-",StringComparison.Ordinal)&&value.Length>4&&
+                    value.Skip(4).All(c=>c>='0'&&c<='9'))return value;
+        }catch(Exception){}
+        return "";
+    }
+    internal static string Performer(Metadata props){
+        return String.IsNullOrWhiteSpace(props.Artist)?props.AlbumArtist:props.Artist;
+    }
+    static string ArtistKey(string value){
+        return String.Join("/",(value??"").Split(new[]{'/','、',',','，',';','；','&'},StringSplitOptions.RemoveEmptyEntries)
+            .Select(s=>s.Trim()));
+    }
+    static bool SameSong(Metadata a,Metadata b){
+        if(a==null||b==null)return false;
+        var id=SongId(a);var other=SongId(b);
+        if(id.Length>0&&other.Length>0)return id==other;
+        if(String.IsNullOrWhiteSpace(a.Title)||!String.Equals(a.Title.Trim(),(b.Title??"").Trim(),StringComparison.OrdinalIgnoreCase))return false;
+        var artist=ArtistKey(Performer(a));
+        return artist.Length>0&&String.Equals(artist,ArtistKey(Performer(b)),StringComparison.OrdinalIgnoreCase);
+    }
+    internal static async Task<Metadata> Properties(Session target){
+        try{return await Desktop.Result<Metadata>(target.TryGetMediaPropertiesAsync(),12);}
+        catch(Exception){return null;}
+    }
+    // Windows may prefer the stock, metadata-only session even when InfLink-rs
+    // exposes a second one. Never promote a different player merely by title.
+    internal static async Task<Session> Prefer(Session selected,Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager manager){
+        if(manager==null||!IsPlayer(selected))return selected;
+        try{
+            var sample=Read(selected);int rank=sample==null?0:sample.Rank;
+            if(rank==2)return selected;
+            Metadata original=null;
+            foreach(var candidate in manager.GetSessions().ToArray()){
+                if(candidate==selected||!IsPlayer(candidate))continue;
+                var available=Read(candidate);
+                if(available==null||available.Rank<=rank)continue;
+                var props=Properties(candidate);
+                if(original==null)original=await Properties(selected);
+                if(!SameSong(original,await props))continue;
+                selected=candidate;rank=available.Rank;
+                if(rank==2)break;
+            }
+        }catch(Exception){}
+        return selected;
+    }
+
     [DataContract]sealed class Playlist{[DataMember]public Entry[] list{get;set;}}
     [DataContract]sealed class Entry{[DataMember]public Track track{get;set;}}
-    [DataContract]sealed class Track{[DataMember]public string name{get;set;}[DataMember]public int duration{get;set;}[DataMember]public Artist[] artists{get;set;}[DataMember]public Album album{get;set;}}
+    [DataContract]sealed class Track{[DataMember]public string name{get;set;}[DataMember]public int duration{get;set;}[DataMember]public int dt{get;set;}[DataMember]public Artist[] artists{get;set;}[DataMember]public Album album{get;set;}}
     [DataContract]sealed class Album{[DataMember]public string picUrl{get;set;}}
     [DataContract]sealed class Artist{[DataMember]public string name{get;set;}}
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string cls,string title);
-    [DllImport("user32.dll")]static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
-    [DllImport("user32.dll")]static extern bool IsHungAppWindow(IntPtr h);
-    [DllImport("user32.dll")]static extern bool ScreenToClient(IntPtr h,ref Point pt);
-    [DllImport("user32.dll")]static extern bool ClientToScreen(IntPtr h,ref Point pt);
-    [DllImport("user32.dll")]static extern IntPtr ChildWindowFromPointEx(IntPtr h,Point p,uint skip);
-    [DllImport("user32.dll")]static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
-    readonly SemaphoreSlim gate=new SemaphoreSlim(1);
     string title,artist;
     DateTime fileDate;
     double duration;
     Uri artwork;
-    internal sealed class State{public double Duration;public double? Fraction;public Uri Artwork;}
+    internal sealed class State{public double Duration;public Uri Artwork;}
+    internal Task<State> MetadataFor(string song,string performer){
+        return Task.Run(()=>{
+            try{
+                double length=Duration(song,performer);
+                return length>0?new State{Duration=length,Artwork=artwork}:null;
+            }catch(Exception){return null;}
+        });
+    }
     double Duration(string song,string performer){
         string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"NetEase\CloudMusic\webdata\file\playingList");
         var file=new FileInfo(path);if(!file.Exists||file.Length>24*1024*1024)return 0;
@@ -38,8 +119,9 @@ internal sealed class CloudTimeline {
             var list=(Playlist)new DataContractJsonSerializer(typeof(Playlist)).ReadObject(stream);
             Track match=null;int count=0;
             foreach(var e in list.list){var t=e.track;if(t==null||!String.Equals(t.name,song,StringComparison.OrdinalIgnoreCase))continue;
+                if(!String.IsNullOrWhiteSpace(performer)&&t.artists!=null&&t.artists.Length>0&&
+                    !Array.Exists(t.artists,a=>a!=null&&!String.IsNullOrEmpty(a.name)&&performer.IndexOf(a.name,StringComparison.OrdinalIgnoreCase)>=0))continue;
                 count++;match=t;
-                if(t.artists!=null&&Array.Exists(t.artists,a=>a!=null&&!String.IsNullOrEmpty(a.name)&&(performer??"").IndexOf(a.name,StringComparison.OrdinalIgnoreCase)>=0)){count=1;break;}
             }
             title=song;artist=performer;fileDate=file.LastWriteTimeUtc;artwork=null;
             if(count!=1)return duration=0;
@@ -47,75 +129,7 @@ internal sealed class CloudTimeline {
             if(match.album!=null&&Uri.TryCreate(match.album.picUrl,UriKind.Absolute,out url)&&
                 (url.Scheme=="http"||url.Scheme=="https")&&url.Host.EndsWith(".music.126.net",StringComparison.OrdinalIgnoreCase))
                 artwork=new UriBuilder("https",url.Host){Path=url.AbsolutePath,Query="param=160y160"}.Uri;
-            return duration=match.duration/1000.0;
+            return duration=(match.duration>0?match.duration:match.dt)/1000.0;
         }
-    }
-    static bool Rail(Bitmap b,out int y,out double fraction){
-        y=0;fraction=0;int height=Math.Min(b.Height,230),width=b.Width;
-        if(width<210||height<60)return false;
-        var rect=new Rectangle(0,b.Height-height,width,height);var data=b.LockBits(rect,ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
-        try{
-            var buf=new byte[data.Stride*height];Marshal.Copy(data.Scan0,buf,0,buf.Length);
-            for(int row=0;row<height-36;row++){
-                int offset=row*data.Stride,left=offset+8*4,right=offset+(width-9)*4;
-                int contrast=Distance(buf,left,right);if(contrast<45)continue;
-                if(buf[left+2]-buf[left]<22 && buf[left+1]-buf[left+2]<22 && buf[left]-buf[left+2]<22)continue;
-                int last=width-9;
-                while(last>8&&Distance(buf,right,offset+last*4)<32)last--;
-                int boundary=last+1;
-                if(boundary<=9||boundary>=width-9)continue;
-                int good=0,total=0;
-                for(int x=8;x<width-8;x+=4){total++;if(Distance(buf,x<boundary?left:right,offset+x*4)<64)good++;}
-                if(good<total*.96)continue;
-                y=b.Height-height+row+1;fraction=(double)boundary/width;return true;
-            }
-        }finally{b.UnlockBits(data);}
-        return false;
-    }
-    static int Distance(byte[] b,int a,int c){return Math.Abs(b[a]-b[c])+Math.Abs(b[a+1]-b[c+1])+Math.Abs(b[a+2]-b[c+2]);}
-    static void Click(IntPtr window,int x,int y){
-        var screen=new Point(x,y);ClientToScreen(window,ref screen);var h=window;Point local;
-        for(int i=0;;i++){
-            local=screen;ScreenToClient(h,ref local);IntPtr child=ChildWindowFromPointEx(h,local,1|2|4);
-            if(i>=8||child==IntPtr.Zero||child==h)break;h=child;
-        }
-        var point=new IntPtr((local.Y<<16)|(local.X&65535));PostMessage(h,0x200,IntPtr.Zero,point);PostMessage(h,0x201,new IntPtr(1),point);PostMessage(h,0x202,IntPtr.Zero,point);
-    }
-    internal async Task<State> Sample(string song,string performer,double? seek){
-        await gate.WaitAsync();
-        try{return await Task.Run(()=>Read(song,performer,seek));}catch(Exception){return null;}finally{gate.Release();}
-    }
-    internal static IntPtr VisiblePlayer(){
-        var h=FindWindow("OrpheusBrowserHost",null);
-        int cloaked;
-        if(h==IntPtr.Zero||!Desktop.IsWindowVisible(h)||Desktop.IsIconic(h)||
-           (Desktop.DwmGetWindowAttribute(h,14,out cloaked,4)==0&&cloaked!=0))return IntPtr.Zero;
-        return h;
-    }
-    State Read(string song,string performer,double? seek){
-        double length=Duration(song,performer);
-        if(length<=0)return null;
-        var state=new State{Duration=length,Artwork=artwork};
-        // NetEase stops painting its Chromium view in the tray. The playlist can
-        // still supply the duration without changing the player's window state.
-        var h=VisiblePlayer();
-        if(h==IntPtr.Zero||IsHungAppWindow(h))return state;
-        int pid;uint thread=Desktop.GetWindowThreadProcessId(h,out pid);
-        using(var p=Process.GetProcessById(pid))if(!p.ProcessName.Equals("cloudmusic",StringComparison.OrdinalIgnoreCase))return state;
-        Desktop.Rect r;if(!Desktop.GetWindowRect(h,out r))return state;
-        int w=r.Right-r.Left,height=r.Bottom-r.Top;if(w<210||height<100||w>8192||height>4320)return state;
-        using(var b=new Bitmap(w,height,PixelFormat.Format32bppRgb)){
-            using(var g=Graphics.FromImage(b)){var dc=g.GetHdc();try{if(!PrintWindow(h,dc,2))return state;}finally{g.ReleaseHdc(dc);}}
-            int y;double position;
-            if(!Rail(b,out y,out position))return state;
-            if(seek.HasValue){
-                Desktop.Rect now;int owner;
-                if(VisiblePlayer()!=h||Desktop.GetWindowThreadProcessId(h,out owner)!=thread||owner!=pid||
-                   !Desktop.GetWindowRect(h,out now)||now.Right-now.Left!=w||now.Bottom-now.Top!=height)return state;
-                Click(h,(int)Math.Round((w-1)*seek.Value),y);Thread.Sleep(70);
-            }
-            state.Fraction=seek??position;
-        }
-        return state;
     }
 }

@@ -9,7 +9,6 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 internal static class BottomStatusContrast {
-    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]
     static extern bool SystemParametersInfo(uint action,uint size,StringBuilder path,uint flags);
 
@@ -27,7 +26,7 @@ internal static class BottomStatusContrast {
         string name=WindowClass(foreground);
         if(DesktopClass(name)||name.StartsWith("Shell_",StringComparison.Ordinal)||
             name=="TopLevelWindowForOverflowXamlIsland")return false;
-        if(IsZoomed(foreground))return true;
+        if(Desktop.IsZoomed(foreground))return true;
         var frame=WindowFrame.DisplayBounds(foreground);
         var area=monitor.WorkingArea;
         int tolerance=(int)Math.Ceiling(8*Desktop.WindowDpi(foreground)/96.0);
@@ -42,15 +41,82 @@ internal static class BottomStatusContrast {
         return halfHeight&&(side||third);
     }
 
-    static double Linear(byte value){
+    static readonly double[] linear=Enumerable.Range(0,256).Select(Linear).ToArray();
+    static double Linear(int value){
         double s=value/255.0;
         return s<=.04045?s/12.92:Math.Pow((s+.055)/1.055,2.4);
     }
-    internal static double Luminance(Color c){return .2126*Linear(c.R)+.7152*Linear(c.G)+.0722*Linear(c.B);}
+    internal static double Luminance(Color c){return .2126*linear[c.R]+.7152*linear[c.G]+.0722*linear[c.B];}
     internal static bool DarkInk(double luminance,bool? previous){
         // Keep the current ink while both choices still reach 4.5:1 contrast.
         if(previous.HasValue&&luminance>=.175&&luminance<=1.05/4.5-.05)return previous.Value;
         return luminance>Math.Sqrt(.0525)-.05;
+    }
+
+    internal struct MergedTone {
+        internal bool Dark;
+        internal Color Surface;
+    }
+
+    // The merged shelf is a transparent layer over the *current* scene, even
+    // over restored windows. Read only its status strip, never the wallpaper.
+    internal static MergedTone[] SampleMerged(Rectangle[] cells,Rectangle shelf,Rectangle screen,bool[] previous){
+        if(cells.Length==0)return new MergedTone[0];
+        var strip=Rectangle.Intersect(screen,Rectangle.FromLTRB(cells.Min(c=>c.Left),shelf.Top,
+            cells.Max(c=>c.Right),shelf.Bottom));
+        if(strip.Width<=0||strip.Height<8)return null;
+        using(var image=new Bitmap(strip.Width,strip.Height)){
+            using(var g=Graphics.FromImage(image))
+                g.CopyFromScreen(strip.Location,Point.Empty,image.Size,CopyPixelOperation.SourceCopy);
+            var result=new MergedTone[cells.Length];
+            // On a 64 DIP shelf the central 44 DIP are occupied. Stay inside
+            // the two glass margins, away from the rounded rim and the text.
+            const int columns=9;
+            var colors=new Color[columns*4];
+            var light=new double[colors.Length];
+            for(int i=0;i<cells.Length;i++){
+                var cell=cells[i];
+                for(int row=0;row<4;row++){
+                    int inset=(int)Math.Round(shelf.Height*((row%2==0)?6.5:8.5)/64);
+                    int y=(row<2?shelf.Top+inset:shelf.Bottom-1-inset)-strip.Top;
+                    y=Math.Min(strip.Height-1,Math.Max(0,y));
+                    for(int j=0;j<columns;j++){
+                        int x=cell.Left+(j+2)*cell.Width/(columns+3)-strip.Left;
+                        int k=row*columns+j;
+                        colors[k]=image.GetPixel(Math.Min(strip.Width-1,Math.Max(0,x)),y);
+                        light[k]=Luminance(colors[k]);
+                    }
+                }
+                // Discard isolated bright or dark strokes, retaining the local
+                // hue so the backing blends into the rest of the glass.
+                Array.Sort(light,colors);
+                int r=0,green=0,b=0,count=colors.Length/2;
+                for(int j=count/2;j<count/2+count;j++){
+                    r+=colors[j].R;green+=colors[j].G;b+=colors[j].B;
+                }
+                result[i]=MergedPalette(Color.FromArgb(r/count,green/count,b/count),previous[i]);
+            }
+            return result;
+        }
+    }
+
+    internal static MergedTone MergedPalette(Color sample,bool previous){
+        double l=Luminance(sample);
+        // A little hysteresis prevents rapid flips on a scrolling midtone.
+        // With a translucent wash, check even the least favorable pixel that
+        // can show through it (black for dark ink, white for light ink).
+        bool dark=l>.21||l>=.15&&previous;
+        const int alpha=234;
+        int end=dark?255:0,under=dark?0:255-alpha;
+        Color surface=sample;
+        for(int i=0;i<=16;i++){
+            surface=Color.FromArgb(alpha,(sample.R*(16-i)+end*i)/16,
+                (sample.G*(16-i)+end*i)/16,(sample.B*(16-i)+end*i)/16);
+            double worst=Luminance(Color.FromArgb(under+alpha*surface.R/255,
+                under+alpha*surface.G/255,under+alpha*surface.B/255));
+            if(dark?worst>=.20:worst<=.16)break;
+        }
+        return new MergedTone{Dark=dark,Surface=surface};
     }
 
     // Look through our own transparent window to determine what occupies each

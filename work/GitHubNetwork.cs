@@ -169,11 +169,17 @@ internal sealed class GitHubNetwork {
     internal List<Route> Routes(GitHubUpdates.Release r, int profile, bool mirrors) {
         string url = GitHubUpdates.Releases + "/download/" + Uri.EscapeDataString(r.tag_name) + "/" + Uri.EscapeDataString(r.Windows.name);
         bool bypass = (profile & 1) != 0;
-        var routes = new List<Route> { new Route("GitHub Releases", url, bypass) };
+        var routes = ReleaseRoutes(url, bypass, mirrors);
         if (r.Windows.id > 0) {
             var api = new Route("GitHub 附件 API", Api + "assets/" + r.Windows.id.ToString(CultureInfo.InvariantCulture), bypass, true);
             routes.Insert((profile & 2) == 0 ? 1 : 0, api);
         }
+        return routes;
+    }
+    // Third-party components use a fixed publisher URL, never the Dock release API.
+    internal static List<Route> ReleaseRoutes(string url, bool bypass, bool mirrors) {
+        if (!url.StartsWith("https://github.com/", StringComparison.Ordinal)) throw new ArgumentException("GitHub release URL expected");
+        var routes = new List<Route> { new Route("GitHub Releases", url, bypass) };
         if (mirrors) {
             routes.Add(new Route("GH-Proxy", Relay + url, bypass));
             routes.Add(new Route("GHFast", Fast + url, bypass));

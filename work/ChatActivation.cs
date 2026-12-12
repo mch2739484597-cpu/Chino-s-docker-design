@@ -9,7 +9,6 @@ using System.Threading.Tasks;
 using System.Windows.Automation;
 
 internal static class ChatActivation {
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string name,string title);
     internal static bool IsQqTarget(string exe,string appId){
         var name=System.IO.Path.GetFileName(exe??"");
         return String.Equals(name,"QQ.exe",StringComparison.OrdinalIgnoreCase)||String.Equals(name,"QQNT.exe",StringComparison.OrdinalIgnoreCase)||
@@ -90,7 +89,7 @@ internal static class ChatActivation {
     }
     internal static bool TrayAction(string app){
         foreach(string cls in new[]{"TopLevelWindowForOverflowXamlIsland","NotifyIconOverflowWindow","Shell_TrayWnd"}){
-            var handle=FindWindow(cls,null);if(handle==IntPtr.Zero)continue;
+            var handle=Desktop.FindWindow(cls,null);if(handle==IntPtr.Zero)continue;
             var root=AutomationElement.FromHandle(handle);
             var icons=root.FindAll(TreeScope.Descendants,new OrCondition(
                 new PropertyCondition(AutomationElement.AutomationIdProperty,"NotifyItemIcon"),
@@ -104,14 +103,8 @@ internal static class ChatActivation {
         return false;
     }
     internal static HashSet<int> Processes(string app){
-        var ids=new HashSet<int>();
-        using(var me=Process.GetCurrentProcess()){
-            foreach(string name in app=="QQ"?new[]{"QQ","QQNT"}:new[]{"Weixin","WeChat"})
-                foreach(var p in Process.GetProcessesByName(name))using(p){
-                    try{if(p.SessionId==me.SessionId)ids.Add(p.Id);}catch(InvalidOperationException){}
-                }
-        }
-        return ids;
+        return new HashSet<int>(app=="QQ"?WindowIdentity.ProcessesNamed("QQ","QQNT",true):
+            WindowIdentity.ProcessesNamed("Weixin","WeChat",true));
     }
     internal static bool QqWindow(IntPtr h,HashSet<int> owners){
         int pid;

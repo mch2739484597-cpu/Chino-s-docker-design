@@ -6,11 +6,15 @@ using System.Windows.Media;
 using Microsoft.Win32;
 
 [Flags]
-internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, IslandNotifications=512, BottomBar=1024, ShowNativeTaskbar=2048, All=Dock|Motion|Island|Bar }
+internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, IslandNotifications=512, BottomBar=1024, ShowNativeTaskbar=2048, FollowNativeTaskbarSetting=4096, All=Dock|Motion|Island|Bar }
 
 internal sealed class DockSettings : Window {
     internal static bool FollowWindowsMotion;
     internal static bool AnimationsEnabled {get{return !FollowWindowsMotion||SystemParameters.ClientAreaAnimation;}}
+    internal static bool NativeTaskbarAutoHide(DockFeature flags){
+        if((flags&DockFeature.Dock)==0)return false;
+        return (flags&DockFeature.ShowNativeTaskbar)==0||(flags&DockFeature.FollowNativeTaskbarSetting)==0;
+    }
     const string FeaturesKey=@"Software\LumaDock\Features";
     internal static DockFeature Read(){
         using(var k=Registry.CurrentUser.OpenSubKey(FeaturesKey))return k==null?DockFeature.All:(DockFeature)(int)k.GetValue("Enabled",(int)DockFeature.All);
@@ -27,6 +31,7 @@ internal sealed class DockSettings : Window {
         sections.Children.Add(new Border{Background=Brushes.White,BorderBrush=Ink(219,224,236),BorderThickness=new Thickness(1),
             CornerRadius=new CornerRadius(9),Padding=new Thickness(6),Child=rows});
     }
+    internal Action ShowIslandOptions;
     internal DockSettings(DockFeature value,Action<DockFeature> apply,DockStartup startup,Action quit){
         Title="Chino Docker design 设置";WindowStartupLocation=WindowStartupLocation.CenterScreen;
         Rect area=SystemParameters.WorkArea;
@@ -35,6 +40,7 @@ internal sealed class DockSettings : Window {
         Background=Ink(244,246,251);Foreground=Ink(31,42,66);FontFamily=new FontFamily("Microsoft YaHei UI");
         using(var stream=typeof(DockSettings).Assembly.GetManifestResourceStream("DockSettingsStyles.xaml"))
             Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(stream));
+        GlassScroll.Apply(Resources,true);
         var layout=new Grid{Background=Background};Content=layout;
         layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         layout.RowDefinitions.Add(new RowDefinition());
@@ -44,16 +50,19 @@ internal sealed class DockSettings : Window {
             Child=new TextBlock{Text="\uE713",FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=18,Foreground=Ink(69,90,187),
             HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center}});
         heading.Children.Add(new TextBlock{Text="设置",FontSize=21,FontWeight=FontWeights.SemiBold,Margin=new Thickness(10,0,0,0),VerticalAlignment=VerticalAlignment.Center});
+        heading.Children.Add(new TextBlock{Text=DockUpdates.CurrentLabel,FontSize=13,Foreground=Ink(73,88,139),Margin=new Thickness(12,4,0,0),VerticalAlignment=VerticalAlignment.Center});
         layout.Children.Add(heading);
         var scroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
             PanningMode=PanningMode.VerticalOnly,Content=sections};
         Grid.SetRow(scroll,1);layout.Children.Add(scroll);
         Section("桌面与窗口");
+        const DockFeature coexist=DockFeature.Dock|DockFeature.ShowNativeTaskbar;
+        CheckBox nativeAutoHide=null;
         foreach(var entry in new[]{
             Tuple.Create(DockFeature.Dock,"Dock 栏","固定应用、窗口预览和开始菜单。"),
-            Tuple.Create(DockFeature.ShowNativeTaskbar,"保留 Windows 原生任务栏","开启后，Dock 显示在底部 Windows 任务栏上方，并跟随系统的自动隐藏设置。可单独关闭下方的「状态栏」。"),
+            Tuple.Create(DockFeature.ShowNativeTaskbar,"保留 Windows 原生任务栏","系统任务栏展开时，Dock 显示在它上方。可单独关闭下方的「状态栏」。"),
             Tuple.Create(DockFeature.Motion,"最小化动画","窗口收向图标，打开和还原时展开。关闭后使用系统动画。"),
-            Tuple.Create(DockFeature.Island,"灵动岛","在屏幕顶部查看歌曲、播放进度和媒体控制。"),
+            Tuple.Create(DockFeature.Island,"灵动岛","悬停预览，点击展开，向下拖动搜索。右键可调整活动和工具顺序。"),
             Tuple.Create(DockFeature.Bar,"状态栏","显示控制中心、通知区域、日历和电源。"),
             Tuple.Create(DockFeature.AutoHideBar,"最大化时自动隐藏状态栏","将指针移到状态栏所在的屏幕边缘即可再次展开。"),
             Tuple.Create(DockFeature.MatchCaption,"状态栏跟随应用颜色","使用最上层最大化或全屏窗口的标题栏颜色。回到桌面时跟随壁纸。"),
@@ -62,7 +71,16 @@ internal sealed class DockSettings : Window {
             var flag=entry.Item1;
             Row(entry.Item2,entry.Item3,(value&flag)!=0,on=>{
                 var next=on?value|flag:value&~flag;apply(next);value=next;
+                if(nativeAutoHide!=null)nativeAutoHide.IsEnabled=(value&coexist)==coexist;
             });
+            if(flag==DockFeature.ShowNativeTaskbar){
+                nativeAutoHide=Row("共存时自动隐藏 Windows 任务栏","移开鼠标后由 Windows 收起任务栏，触底时展开。关闭此项或退出 Dock 后，沿用原有的 Windows 设置。",
+                    (value&DockFeature.FollowNativeTaskbarSetting)==0,on=>{
+                        var next=on?value&~DockFeature.FollowNativeTaskbarSetting:value|DockFeature.FollowNativeTaskbarSetting;
+                        apply(next);value=next;
+                    });
+                nativeAutoHide.IsEnabled=(value&coexist)==coexist;
+            }
             if(flag==DockFeature.Bar){
                 var edge=Choices("状态栏位置",new[]{"屏幕顶部","屏幕底部（合并到 Dock）"});
                 edge.SelectedIndex=(value&DockFeature.BottomBar)!=0?1:0;
@@ -80,7 +98,18 @@ internal sealed class DockSettings : Window {
         Section("平板模式");
         var tablet=Row("启用平板模式组件","首次使用时离线加载。关闭会退出平板桌面，释放触摸键盘、手势和桌面图像。",TabletComponent.Choice==true,TabletComponent.SetEnabled);
         Activated+=(s,e)=>tablet.IsChecked=TabletComponent.Choice==true;
-        Section("消息通知");
+        Section("灵动岛与消息通知");
+        var islandOptions=new Button{Content="管理灵动岛活动、外观和工具",HorizontalAlignment=HorizontalAlignment.Left,Padding=new Thickness(14,7,14,7),Margin=new Thickness(0,4,0,8)};
+        islandOptions.Click+=(s,e)=>{
+            if((value&DockFeature.Island)==0){islandOptions.Content="请先在上方开启灵动岛";return;}
+            islandOptions.Content="管理灵动岛活动、外观和工具";
+            if(ShowIslandOptions!=null)ShowIslandOptions();
+        };
+        rows.Children.Add(islandOptions);
+        var musicSetup=new Button{Content="网易云音乐联动 · 下载与检测",HorizontalAlignment=HorizontalAlignment.Left,
+            Padding=new Thickness(14,7,14,7),Margin=new Thickness(0,0,0,6)};
+        musicSetup.Click+=(s,e)=>InfLinkSetup.Open();
+        rows.Children.Add(musicSetup);
         var position=Choices("通知显示位置",new[]{"右上角横幅","灵动岛"});
         position.SelectedIndex=(value&DockFeature.IslandNotifications)!=0?1:0;
         var noticeRow=new DockPanel{Margin=new Thickness(10,7,10,4)};

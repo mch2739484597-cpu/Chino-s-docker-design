@@ -22,15 +22,13 @@ internal static class ChatUnread {
         }
         int value;return match.Success&&Int32.TryParse(match.Groups["n"].Value,out value)?value:0;
     }
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string cls,string name);
-    [DllImport("user32.dll")]static extern bool EnumChildWindows(IntPtr parent,Desktop.Callback visitor,IntPtr data);
     [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)]
     static extern IntPtr ReadText(IntPtr h,uint msg,IntPtr length,StringBuilder buffer,uint flags,uint timeout,out IntPtr result);
     // Native static labels often expose only a generic pane through UI Automation.
     // Read only label controls on a compact messenger popup, never edit controls.
     internal static bool NativeCard(IntPtr window,bool details,out string[] lines){
         var text=new List<Tuple<int,int,string>>();int labels=0;bool buttons=false;
-        EnumChildWindows(window,(child,data)=>{
+        Desktop.EnumChildWindows(window,(child,data)=>{
             if(!Desktop.IsWindowVisible(child))return true;
             var cls=new StringBuilder(128);Desktop.GetClassName(child,cls,cls.Capacity);
             string name=cls.ToString();
@@ -73,7 +71,7 @@ internal static class ChatUnread {
     internal static Dictionary<string,int> Tray(bool readDetails,Dictionary<string,ChatActivation.Preview> summaries){
         var result=new Dictionary<string,int>();
         foreach(var cls in new[]{"Shell_TrayWnd","TopLevelWindowForOverflowXamlIsland","NotifyIconOverflowWindow"}){
-            var h=FindWindow(cls,null);if(h==IntPtr.Zero)continue;
+            var h=Desktop.FindWindow(cls,null);if(h==IntPtr.Zero)continue;
             try{
                 var root=AutomationElement.FromHandle(h);
                 var icons=root.FindAll(TreeScope.Descendants,new OrCondition(

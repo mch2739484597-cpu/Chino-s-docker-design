@@ -47,7 +47,7 @@ internal sealed class AppShelf : Grid {
         ClipToBounds=true;
         scroll.Margin=new Thickness(5);letters.Margin=new Thickness(6);
         Children.Add(scroll);Children.Add(letters);RenderTransformOrigin=new Point(.5,.5);RenderTransform=scale;
-        Resources[typeof(ScrollBar)]=QuickControls.ScrollStyle();
+        Resources[typeof(ScrollBar)]=GlassScroll.Style;
         Unloaded+=(s,e)=>{if(actions!=null)actions.IsOpen=false;visible.Clear();canvas.Children.Clear();};
         SizeChanged+=(s,e)=>LayoutPage();scroll.ScrollChanged+=(s,e)=>LayoutPage();Filter("");
     }

@@ -12,13 +12,8 @@ using Drawing=System.Drawing;
 
 // Both surfaces belong to the Dock. Hovering never changes the source window's state.
 internal sealed class DockPreview {
-    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h,int index,int value);
-    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
-    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h,uint key,byte alpha,uint flags);
-    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int key,ref int value,int size);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int left,int top,int right,int bottom,int width,int height);
-    [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr h,IntPtr region,bool redraw);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
     readonly Window dock;
     readonly Func<IntPtr,WindowFrame> snapshot;
@@ -67,7 +62,7 @@ internal sealed class DockPreview {
         Clear();blocked=null;slot=tile;items=next;icon=image;ShowCard();
     }
     internal void Tick(FrameworkElement tile,Item[] next,ImageSource image){
-        if(card!=null&&(!slot.IsLoaded||GetAsyncKeyState(0x1b)<0||Desktop.GetForegroundWindow()!=front)){Dismiss();return;}
+        if(card!=null&&(!slot.IsLoaded||Desktop.GetAsyncKeyState(0x1b)<0||Desktop.GetForegroundWindow()!=front)){Dismiss();return;}
         if(card!=null&&card.IsMouseOver){
             leave.Reset();
             if(hoveredItem!=peekItem){EndPeek();peekItem=hoveredItem;if(peekItem!=null&&peekItem.Exists()&&WindowFrame.Allowed(peekItem.Handle))ShowPeek(peekItem.Handle);}
@@ -110,8 +105,8 @@ internal sealed class DockPreview {
             var h=new WindowInteropHelper(w).Handle;
             int flags=Desktop.GetWindowLong(h,-20)|0x08000080;
             if(transparentInput)flags|=0x80020;
-            SetWindowLong(h,-20,flags);
-            if(transparentInput)SetLayeredWindowAttributes(h,0,255,2);
+            Desktop.SetWindowLong(h,-20,flags);
+            if(transparentInput)Desktop.SetLayeredWindowAttributes(h,0,255,2);
             int corners=1;DwmSetWindowAttribute(h,33,ref corners,4);
             if(!transparentInput){
                 int noBorder=unchecked((int)0xfffffffe);DwmSetWindowAttribute(h,34,ref noBorder,4);
@@ -128,7 +123,7 @@ internal sealed class DockPreview {
         int width=(int)Math.Round(w.Width*dpi.DpiScaleX),height=(int)Math.Round(w.Height*dpi.DpiScaleY);
         int rx=(int)Math.Round(2*PanelGlass.CardRadius*dpi.DpiScaleX),ry=(int)Math.Round(2*PanelGlass.CardRadius*dpi.DpiScaleY);
         var region=CreateRoundRectRgn(0,0,width+1,height+1,rx,ry);
-        if(region!=IntPtr.Zero&&SetWindowRgn(hwnd,region,true)==0)DeleteObject(region);
+        if(region!=IntPtr.Zero&&Desktop.SetWindowRgn(hwnd,region,true)==0)DeleteObject(region);
     }
     void ShowCard(){
         front=Desktop.GetForegroundWindow();
@@ -240,8 +235,8 @@ internal sealed class DockPreview {
         // Keep the Dock and its card above the full-size preview.
         var h=new WindowInteropHelper(peek).EnsureHandle();
         var before=new WindowInteropHelper(dock).Handle;
-        SetWindowPos(h,before,bounds.X,bounds.Y,bounds.Width,bounds.Height,0x10);
-        peek.Show();SetWindowPos(h,before,bounds.X,bounds.Y,bounds.Width,bounds.Height,0x10);
+        Desktop.SetWindowPos(h,before,bounds.X,bounds.Y,bounds.Width,bounds.Height,0x10);
+        peek.Show();Desktop.SetWindowPos(h,before,bounds.X,bounds.Y,bounds.Width,bounds.Height,0x10);
         peek.UpdateLayout();large=Attach(peek,body,target,true);
         if(large==null&&body.Children.Count==0)EndPeek();
     }

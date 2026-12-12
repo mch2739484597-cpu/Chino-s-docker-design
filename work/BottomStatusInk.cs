@@ -12,6 +12,58 @@ internal sealed partial class ShellBars {
     static readonly DropShadowEffect lightGlyphHalo=GlyphHalo(Colors.Black);
     bool bluetoothOn=true;
 
+    // Independent of button effects and hit testing. This soft strip attenuates
+    // lettering from the app behind the clock without tinting the app tiles.
+    readonly LinearGradientBrush mergedGlass=new LinearGradientBrush {
+        StartPoint=new System.Windows.Point(0,.5),EndPoint=new System.Windows.Point(1,.5)
+    };
+    Border mergedSurface;
+    void SetMergedSurface(bool enabled){
+        if(mergedSurface!=null)barLayout.Children.Remove(mergedSurface);
+        mergedSurface=null;
+        mergedGlass.GradientStops.Clear();
+        bottomDivider.Background=Brushes.White;
+        bottomDivider.Opacity=enabled?.32:115/255.0;
+        if(!enabled)return;
+        // Keep the initial white labels readable until the first successful read.
+        mergedGlass.GradientStops.Add(new GradientStop(Color.FromArgb(198,32,36,47),0));
+        var fade=new LinearGradientBrush{StartPoint=new System.Windows.Point(),EndPoint=new System.Windows.Point(0,1)};
+        fade.GradientStops.Add(new GradientStop(Colors.Transparent,0));
+        fade.GradientStops.Add(new GradientStop(Colors.White,.14));
+        fade.GradientStops.Add(new GradientStop(Colors.White,.86));
+        fade.GradientStops.Add(new GradientStop(Colors.Transparent,1));
+        fade.Freeze();
+        mergedSurface=new Border{Height=44,Margin=new System.Windows.Thickness(-4,0,-4,0),
+            CornerRadius=new System.Windows.CornerRadius(16),VerticalAlignment=System.Windows.VerticalAlignment.Center,
+            IsHitTestVisible=false,OpacityMask=fade,Background=mergedGlass};
+        barLayout.Children.Insert(0,mergedSurface);
+    }
+
+    internal void ApplyMergedInk(Button[] buttons,BottomStatusContrast.MergedTone[] tones){
+        if(!AtBottom||!IsEmbedded||mergedSurface==null||mergedSurface.ActualWidth<=0)return;
+        var stops=mergedGlass.GradientStops;
+        // Keep each swatch nearly flat below its glyph. Interpolate only in
+        // the clear gap between adjacent controls, including on split screens.
+        if(stops.Count!=buttons.Length*2){
+            stops.Clear();
+            for(int i=0;i<buttons.Length*2;i++)stops.Add(new GradientStop());
+        }
+        for(int i=0;i<buttons.Length;i++){
+            var button=buttons[i];
+            ApplyBottomInk(button,tones[i].Dark);
+            if(button==bottomLabels[time])bottomDivider.Background=button.Foreground;
+            var c=tones[i].Surface;
+            var color=Color.FromArgb(c.A,c.R,c.G,c.B);
+            for(int j=0;j<2;j++){
+                var stop=stops[2*i+j];
+                double x=button.ActualWidth*(j==0?.04:.96);
+                double offset=button.TranslatePoint(new System.Windows.Point(x,0),mergedSurface).X/mergedSurface.ActualWidth;
+                if(stop.Offset!=offset)stop.Offset=offset;
+                if(stop.Color!=color)stop.Color=color;
+            }
+        }
+    }
+
     static DropShadowEffect GlyphHalo(Color color){
         var halo=new DropShadowEffect{Color=color,ShadowDepth=0,BlurRadius=2.5,Opacity=.95};
         halo.Freeze();

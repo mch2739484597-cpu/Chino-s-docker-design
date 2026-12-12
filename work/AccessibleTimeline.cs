@@ -1,28 +1,34 @@
 using System;
-using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Automation;
 
 // Only query a slider explicitly identified as playback progress in the active media source.
 internal sealed class AccessibleTimeline {
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern int GetApplicationUserModelId(IntPtr process,ref uint length,StringBuilder name);
     static readonly Regex NamedSeek=new Regex(@"播放进度|歌曲进度|播放位置|进度条|seek|playback.?position|playback.?progress|track.?position|scrubber",RegexOptions.IgnoreCase);
     AutomationElement slider;
     string source;
-    static bool Matches(Process proc,string id){
-        if(String.Equals(proc.ProcessName,Path.GetFileNameWithoutExtension(id),StringComparison.OrdinalIgnoreCase))return true;
-        if(id.IndexOf('!')<0)return false;
-        uint length=512;var name=new StringBuilder((int)length);
-        return GetApplicationUserModelId(proc.Handle,ref length,name)==0&&String.Equals(name.ToString(),id,StringComparison.OrdinalIgnoreCase);
-    }
     AutomationElement Find(string id){
-        foreach(var p in Process.GetProcesses())using(p){
+        if(String.IsNullOrEmpty(id))return null;
+        // Process.MainWindowHandle separately walks the desktop for every process.
+        // Keep its first visible, unowned window per PID in one pass instead.
+        var main=new Dictionary<int,IntPtr>();
+        Desktop.EnumWindows((h,unused)=>{
+            int pid;
+            if(Desktop.IsWindowVisible(h)&&Desktop.GetWindow(h,4)==IntPtr.Zero&&
+                Desktop.GetWindowThreadProcessId(h,out pid)!=0&&!main.ContainsKey(pid))main.Add(pid,h);
+            return true;
+        },IntPtr.Zero);
+        string name=Path.GetFileNameWithoutExtension(id);
+        bool packaged=id.IndexOf('!')>=0;
+        foreach(var pair in main){
             try{
-                var window=p.MainWindowHandle;if(window==IntPtr.Zero||!Matches(p,id))continue;
+                var window=pair.Value;
+                if(!String.Equals(WindowIdentity.ProcessName(window),name,StringComparison.OrdinalIgnoreCase)&&
+                   !(packaged&&String.Equals(WindowIdentity.ProcessPackage(pair.Key),id,StringComparison.OrdinalIgnoreCase)))continue;
+                int pid;if(Desktop.GetWindowThreadProcessId(window,out pid)==0||pid!=pair.Key)continue;
                 var root=AutomationElement.FromHandle(window);
                 var controls=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Slider));
                 foreach(AutomationElement el in controls){

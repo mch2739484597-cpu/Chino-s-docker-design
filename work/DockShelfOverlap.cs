@@ -11,7 +11,6 @@ internal sealed class DockShelfOverlap {
     bool sampled,obstructed;
     IntPtr lastFocus;
     Rectangle lastShelf,lastWork;
-    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
 
     internal static bool OverlapsShelf(Rectangle frame,Rectangle work,Rectangle shelf) {
         return frame.Width>0 && frame.Height>0 && shelf.Width>0 && shelf.Height>0 &&
@@ -30,7 +29,7 @@ internal sealed class DockShelfOverlap {
             cls=="TopLevelWindowForOverflowXamlIsland"||cls=="tooltips_class32"||cls=="#32768")return false;
         int style=Desktop.GetWindowLong(h,-16);
         int ex=Desktop.GetWindowLong(h,-20);
-        if((style&Child)!=0||(ex&(ToolWindow|NoActivate|Transparent))!=0||IsZoomed(h)||
+        if((style&Child)!=0||(ex&(ToolWindow|NoActivate|Transparent))!=0||Desktop.IsZoomed(h)||
             !OverlapsShelf(WindowFrame.DisplayBounds(h),work,shelf))return false;
         // Frameless apps can be real task windows. Exclude owned transient popups and
         // layered always-on-top widgets unless they explicitly appear on the taskbar.

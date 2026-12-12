@@ -55,7 +55,6 @@ internal sealed class CatalogActions {
 }
 
 internal static partial class TaskbarList {
-    [DllImport("user32.dll")]static extern int GetMenuItemCount(IntPtr menu);
     [DllImport("user32.dll")]static extern uint GetMenuItemID(IntPtr menu,int position);
     [DllImport("user32.dll")]static extern uint GetMenuState(IntPtr menu,uint position,uint flags);
 
@@ -78,7 +77,7 @@ internal static partial class TaskbarList {
             const int capacity=256;
             buffer=Marshal.AllocHGlobal((capacity+1)*sizeof(char));
             Marshal.WriteInt16(buffer,capacity*sizeof(char),0);
-            int count=GetMenuItemCount(popup);
+            int count=Desktop.GetMenuItemCount(popup);
             for(int pos=0;pos<count;pos++){
                 uint id=GetMenuItemID(popup,pos);
                 if(id<1||id>0x7fff||(GetMenuState(popup,(uint)pos,0x400)&3)!=0)continue;

@@ -22,16 +22,29 @@ internal sealed partial class Dock {
         double scale=VisualTreeHelper.GetDpi(this).DpiScaleY;
         bool reset=nativeMonitor!=bounds||nativeScale!=scale;
         nativeMonitor=bounds;nativeWorkBottom=workBottom;nativeScale=scale;
-        if(!Enabled(DockFeature.Dock)||!IsVisible||!native||reset||!DockSettings.AnimationsEnabled){
+        if(!Enabled(DockFeature.Dock)||!IsVisible||!native||reset){
             StopTaskbarFrames();visualBottom=dockBottomPixels;taskbarVelocity=0;pointerAtTaskbar=false;
             if(Enabled(DockFeature.Dock))PositionAboveTaskbar();
             return;
         }
-        // Arm before Explorer starts sliding, including when the pointer leaves an open tray.
         var p=Forms.Cursor.Position;
+        if(HoldForShelfInput(p))return;
+        if(!DockSettings.AnimationsEnabled){
+            StopTaskbarFrames();visualBottom=dockBottomPixels;taskbarVelocity=0;PositionAboveTaskbar();return;
+        }
+        // Arm before Explorer starts sliding, including when the pointer leaves an open tray.
         bool near=bounds.Contains(p)&&p.Y>=dockBottomPixels-3;
-        if(previous!=dockBottomPixels||near!=pointerAtTaskbar)WatchTaskbar();
+        if(previous!=dockBottomPixels||near!=pointerAtTaskbar||!taskbarClock.IsRunning&&visualBottom!=dockBottomPixels)WatchTaskbar();
         pointerAtTaskbar=near;
+    }
+    bool HoldForShelfInput(Drawing.Point pointer){
+        // Explorer may fold as soon as the pointer crosses into our row. Keep
+        // the actual hit target in place until the user leaves or finishes a drag.
+        if(dockHidden||dockBottomPixels<=visualBottom)return false;
+        if(pressedTile==null&&(!RestingShelfBounds().Contains(pointer)||
+            Desktop.GetAncestor(Desktop.WindowFromPoint(pointer),2)!=new System.Windows.Interop.WindowInteropHelper(this).Handle))return false;
+        StopTaskbarFrames();taskbarVelocity=0;
+        return true;
     }
     void WatchTaskbar(){
         if(!taskbarClock.IsRunning){
@@ -67,6 +80,7 @@ internal sealed partial class Dock {
         int bottom=ScreenEdge.NativeBottom(nativeMonitor,nativeWorkBottom);
         if(bottom!=dockBottomPixels)watchTaskbarUntil=now+.40;
         dockBottomPixels=bottom;
+        if(HoldForShelfInput(Forms.Cursor.Position))return;
         visualBottom=FollowTaskbar(visualBottom,bottom,ref taskbarVelocity,now-lastTaskbarFrame);
         lastTaskbarFrame=now;
         PositionAboveTaskbar();
