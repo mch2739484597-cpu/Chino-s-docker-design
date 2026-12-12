@@ -124,6 +124,29 @@ internal static class StatusContrastTests {
         DwmFlush();
         Thread.Sleep(200);
     }
+    static void MergedPalette() {
+        double minimum=Double.PositiveInfinity;
+        int cases=0;
+        foreach(bool previous in new[]{false,true})
+        for(int r=0;r<=255;r+=17)for(int g=0;g<=255;g+=17)for(int b=0;b<=255;b+=17) {
+            var color=Drawing.Color.FromArgb(r,g,b);
+            var tone=Invoke(sampler,null,"MergedPalette",color,previous);
+            bool dark=Field<bool>(tone,"Dark");
+            var surface=Field<Drawing.Color>(tone,"Surface");
+            int behind=dark?0:255-surface.A;
+            var background=Drawing.Color.FromArgb(behind+surface.A*surface.R/255,
+                behind+surface.A*surface.G/255,behind+surface.A*surface.B/255);
+            double l=(double)Invoke(sampler,null,"Luminance",background);
+            minimum=Math.Min(minimum,dark?(l+.05)/.05:1.05/(l+.05));
+            cases++;
+        }
+        Check(minimum>=4.5,"Merged label contrast is too low over a crossing stroke: "+minimum);
+        foreach(bool previous in new[]{false,true})
+            foreach(int value in new[]{112,116,120,124})
+                Check(Field<bool>(Invoke(sampler,null,"MergedPalette",Drawing.Color.FromArgb(value,value,value),previous),"Dark")==previous,
+                    "Merged controls flicker near mid-gray");
+        Console.WriteLine("PASS {0} merged palette cases over opposite-color strokes, minimum center contrast {1:0.00}:1",cases,minimum);
+    }
     static void NativeBackdrop() {
         var monitor = Forms.Screen.PrimaryScreen;
         var work = monitor.WorkingArea;
@@ -158,6 +181,9 @@ internal static class StatusContrastTests {
                 foreach (var scene in new[]{Scene.FloatingBlack,Scene.FloatingWhite}) {
                     Paint(hwnd, scene);
                     Check(!WindowBackdrop(hwnd, monitor), "Restored, floating window should select wallpaper");
+                    var live=(Array)Invoke(sampler,null,"SampleMerged",new[]{floatingShelf},floatingShelf,monitor.Bounds,new[]{false});
+                    var tone=live.GetValue(0);
+                    Check(Field<bool>(tone,"Dark")==(scene==Scene.FloatingWhite),"Merged controls incorrectly followed wallpaper on "+scene);
                     var backdrop = Sample(new[]{center}, floatingShelf, monitor, false)[0];
                     if(wallpaper.HasValue && Math.Abs(backdrop-wallpaper.Value)>=.01)throw new InvalidOperationException(
                         "Ordinary window replaced wallpaper ("+wallpaper.Value+" -> "+backdrop+"), windows at "+center+" = "+WindowsCovering(center));
@@ -234,6 +260,7 @@ internal static class StatusContrastTests {
             foreach(bool previous in new[]{true, false})
                 Check(DarkInk(.18, previous) == previous, "Unnecessary color change near the contrast crossover");
             Check(!DarkInk(.10, true) && DarkInk(.25, false), "Old ink persisted beyond the crossover band");
+            MergedPalette();
             NativeBackdrop();
             PanelSettingsTests.PrivateRegistry(args[1], () => WpfControls(app));
             return 0;

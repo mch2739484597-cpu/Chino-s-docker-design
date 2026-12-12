@@ -123,15 +123,43 @@ internal static class PanelSettingsTests {
         }finally{settings.Close();bar.Close();ui.Shutdown();}
     }
     static void Preferences(Assembly a){
+        var apply=a.GetType("ShellBars").GetMethod("ApplyAutoHidePreference",Members);
+        using(var restore=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset)){
+            bool current=true,fail=false;
+            int writes=0;
+            Func<bool> read=()=>current;
+            Func<bool,bool> write=on=>{
+                Check(restore.WaitOne(0),"restore obligation must be recorded before changing Windows");
+                writes++;
+                if(fail)return false;
+                current=on;return true;
+            };
+            Action<bool> prefer=on=>apply.Invoke(null,new object[]{on,restore,read,write});
+            prefer(true);prefer(false);
+            Check(writes==0&&!restore.WaitOne(0),"preserve an already auto-hidden Windows taskbar");
+            current=false;prefer(true);prefer(true);
+            Check(current&&writes==1&&restore.WaitOne(0),"enable once on an originally fixed taskbar");
+            fail=true;prefer(false);
+            Check(restore.WaitOne(0),"failed restore must retain the recovery obligation");
+            fail=false;prefer(false);
+            Check(!current&&!restore.WaitOne(0),"restore the original fixed preference");
+        }
         var win=Settings(a);
         var native=Named<CheckBox>(win,"保留 Windows 原生任务栏");
         Check(native.IsChecked==false,"legacy default should replace the native taskbar");
+        var auto=Named<CheckBox>(win,"共存时自动隐藏 Windows 任务栏");
+        Check(auto.IsChecked==true&&!auto.IsEnabled,"automatic hiding should default on for coexistence only");
         native.IsChecked=true;native.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,native));
+        Check(auto.IsEnabled,"coexistence must enable the automatic hiding choice");
+        auto.IsChecked=false;auto.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,auto));
         var custom=Named<CheckBox>(win,"状态栏");
         custom.IsChecked=false;custom.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,custom));
         win.Close();win=Settings(a);
         Check(Named<CheckBox>(win,"Dock 栏").IsChecked==true&&Named<CheckBox>(win,"状态栏").IsChecked==false&&
               Named<CheckBox>(win,"保留 Windows 原生任务栏").IsChecked==true,"Dock and native taskbar coexist without custom bar after reopening");
+        auto=Named<CheckBox>(win,"共存时自动隐藏 Windows 任务栏");
+        Check(auto.IsEnabled&&auto.IsChecked==false,"following Windows preference should persist");
+        auto.IsChecked=true;auto.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,auto));
         custom=Named<CheckBox>(win,"状态栏");
         custom.IsChecked=true;custom.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent,custom));
         var edge=Named<ComboBox>(win,"状态栏位置");
@@ -225,6 +253,11 @@ internal static class PanelSettingsTests {
         timer.Tick+=(s,e)=>{timer.Stop();frame.Continue=false;};
         timer.Start();Dispatcher.PushFrame(frame);
     }
+    static void AwaitTransition(Func<bool> complete){
+        // On an inactive desktop Windows may throttle WPF frames.
+        var watch=System.Diagnostics.Stopwatch.StartNew();
+        do{Pump(25);}while(!complete()&&watch.ElapsedMilliseconds<1500);
+    }
     static void Navigation(Assembly a){
         var type=a.GetType("AppShelf");var item=a.GetType("CatalogApp");
         var shelf=(Grid)Activator.CreateInstance(type,Members,null,new object[]{true,(Func<string,ImageSource>)(p=>null),new System.Threading.SemaphoreSlim(3),null,null,null},null);
@@ -249,12 +282,13 @@ internal static class PanelSettingsTests {
             host.Show();refresh();
             foreach(var key in "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"){
                 click(canvas.Children.OfType<StackPanel>().SelectMany(s=>s.Children.OfType<Button>()).First());
-                refresh();Pump(250);Check(index.IsVisible,"index survived refresh before opening");
+                refresh();AwaitTransition(()=>index.IsVisible);Check(index.IsVisible,"index survived refresh before opening "+key);
                 refresh();Check(index.IsVisible,"index survived visible refresh");
                 var button=index.Children.Cast<Panel>().SelectMany(p=>p.Children.Cast<Button>()).Single(b=>Equals(b.Tag,key));
-                click(button);refresh();Pump(250);
+                click(button);refresh();
                 var sections=(Dictionary<char,int>)type.GetField("sections",Members).GetValue(shelf);
-                Check(!index.IsVisible&&Math.Abs(scroll.VerticalOffset-sections[key]*39)<1,"jump after refresh "+key);
+                AwaitTransition(()=>!index.IsVisible&&Math.Abs(scroll.VerticalOffset-sections[key]*39)<1);
+                Check(!index.IsVisible&&Math.Abs(scroll.VerticalOffset-sections[key]*39)<1,"jump after refresh "+key+" offset="+scroll.VerticalOffset+" expected="+sections[key]*39+" index visible="+index.IsVisible+" scrollable="+scroll.ScrollableHeight);
                 refresh();Pump(30);Check(Math.Abs(scroll.VerticalOffset-sections[key]*39)<1,"keep selected group "+key);
             }
             var offsets=(Dictionary<char,int>)type.GetField("sections",Members).GetValue(shelf);
@@ -329,6 +363,22 @@ internal static class PanelSettingsTests {
             clockType.GetMethod("Reset",Members).Invoke(clock,null);
             Check((double)position.GetValue(clock,null)==0,"track switch discards previous position");
             var wx=a.GetType("WeChatVisualPreview");
+            // A uniform surface must never be treated as a chat list.
+            using(var sample=new Bitmap(400,340,System.Drawing.Imaging.PixelFormat.Format32bppRgb)){
+                var edge=wx.GetMethod("ListEdge",Members);var badge=wx.GetMethod("BadgeLine",Members);
+                for(int pass=0;pass<2;pass++){
+                    if(pass==1)using(var g=System.Drawing.Graphics.FromImage(sample)){
+                        g.FillRectangle(System.Drawing.Brushes.White,315,0,2,340);
+                        using(var red=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(248,83,82)))
+                            g.FillRectangle(red,149,118,17,18);
+                    }
+                    var data=sample.LockBits(new System.Drawing.Rectangle(0,0,400,340),System.Drawing.Imaging.ImageLockMode.ReadOnly,sample.PixelFormat);
+                    try{
+                        Check((int)edge.Invoke(null,new object[]{data,87,1.5d})==pass*315,"preview list divider");
+                        Check((bool)badge.Invoke(null,new object[]{data,120,1.5d})==(pass>0),"unread badge at 150% DPI");
+                    }finally{sample.UnlockBits(data);}
+                }
+            }
             var pixels=Enumerable.Repeat((byte)255,80*36*4).ToArray();
             foreach(int y in Enumerable.Range(3,9).Concat(Enumerable.Range(22,10))){
                 int width=y<15?14:42;
@@ -346,9 +396,12 @@ internal static class PanelSettingsTests {
             var chatItem=type.GetMethod("ChatItem",Members);
             var detail=type.GetMethod("Detail",Members);
             var source=message.GetField("Sources",Members);
+            // A Windows record carries a stable creation time even when its text arrives later.
+            var created=DateTimeOffset.Now.AddMinutes(-1);
             Action<uint,string[]> record=(id,lines)=>{
                 var item=chatItem.Invoke(null,new object[]{"微信",lines});
                 message.GetField("Id",Members).SetValue(item,id);
+                message.GetField("Created",Members).SetValue(item,created.AddMilliseconds(id));
                 source.SetValue(item,Enum.Parse(source.FieldType,"Windows"));
                 detail.Invoke(service,new[]{item});
             };

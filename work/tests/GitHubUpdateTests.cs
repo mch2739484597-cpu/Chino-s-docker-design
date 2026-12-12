@@ -183,13 +183,121 @@ internal static class GitHubUpdateTests {
             Assert(deferred == 1 && fallback > 0 && File.ReadAllBytes(path).SequenceEqual(bytes), "slow route did not recover after a corrupt alternative");
         } finally { File.Delete(path); }
     }
+    // Exercise component selection without contacting any server or running a downloaded file.
+    static void MusicCases(MusicComponents.Asset asset, bool manager, string fixtures) {
+        var url = manager ? "https://github.com/std-microblock/chromatic/releases/download/1.3.4/BetterNCMII.dll"
+                          : "https://github.com/apoint123/inflink-rs/releases/download/v3.4.0/InfLink-rs.plugin";
+        Assert(asset.Url == url, "wrong component source");
+        var official = asset.Routes(new GitHubNetwork(false, 3, Client(Fail), Client(Fail)));
+        Assert(official.Count == 1 && official[0].Direct && official[0].Url == url, "component direct-only profile");
+        var accelerated = asset.Routes(new GitHubNetwork(true, 0, Client(Fail), Client(Fail)));
+        var expected = new[] { url, "https://gh-proxy.org/" + url, "https://ghfast.top/" + url };
+        Assert(accelerated.Count == 3 && expected.All(u => accelerated.Any(r => r.Url == u && !r.Direct)), "component relay set");
+
+        // Identical length, different signatures. The probe should choose the only
+        // correct candidate even when an error page or a different asset is faster.
+        var mz = new byte[asset.Size]; mz[0] = 0x4d; mz[1] = 0x5a;
+        var zip = new byte[asset.Size]; Array.Copy(bytes, zip, 4);
+        var html = new byte[asset.Size]; Encoding.ASCII.GetBytes("<html>").CopyTo(html, 0);
+        var shape = manager ? mz : zip;
+        var probe = Client(r => {
+            if (r.RequestUri.Host == "github.com") return Blob(r, html);
+            if (r.RequestUri.Host == (manager ? "gh-proxy.org" : "ghfast.top")) return Blob(r, manager ? zip : mz);
+            Thread.Sleep(80);
+            return Blob(r, shape);
+        });
+        var best = asset.BestRoute(new GitHubNetwork(true, 1, Client(Fail), probe));
+        Assert(best == (manager ? "fast" : "proxy"), "component format check failed for " + url);
+
+        string path = Path.Combine(Path.GetTempPath(), "ChinoMusicTest-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try {
+            int direct = 0;
+            var redirect = Client(r => {
+                Assert(r.RequestUri.AbsoluteUri == url, "component request followed downgrade or contacted a disabled relay");
+                Interlocked.Increment(ref direct);
+                var reply = new HttpResponseMessage(HttpStatusCode.Found);
+                reply.Headers.Location = new Uri(url.Replace("https:", "http:"));
+                return reply;
+            });
+            Rejected(() => asset.Fetch(new GitHubNetwork(false, 1, Client(Fail), redirect), path, null), "component HTTP downgrade");
+            Assert(direct > 0, "component ignored direct profile");
+            var invalid = Client(r => Blob(r, shape));
+            Rejected(() => asset.Fetch(new GitHubNetwork(true, 0, invalid, invalid), path, null), "right header and length, incorrect component hash");
+            if (fixtures == null) return;
+
+            // Optional upstream fixtures are read as bytes only. Only GitHub passes
+            // probing, then fails the full hash. A relay rejecting Range can still work.
+            var actual = File.ReadAllBytes(Path.Combine(fixtures, Path.GetFileName(url)));
+            using (var ms = new MemoryStream(actual)) Assert(actual.Length == asset.Size && DockUpdates.Digest(ms) == asset.Hash, "unexpected fixture");
+            var corrupt = (byte[])actual.Clone(); corrupt[corrupt.Length - 1] ^= 1;
+            var attempts = new List<string>();
+            var retry = Client(r => {
+                string host = r.RequestUri.Host;
+                if (r.Headers.Range == null) {
+                    lock (attempts) attempts.Add(host);
+                    if (host == "ghfast.top") return Blob(r, actual);
+                }
+                return host == "github.com" ? Blob(r, corrupt) : Fail(r);
+            });
+            asset.Fetch(new GitHubNetwork(true, 0, retry, Client(Fail)), path, null);
+            Assert(attempts.First() == "github.com" && attempts.Last() == "ghfast.top" && File.ReadAllBytes(path).SequenceEqual(actual),
+                "component failed to recover from corrupt first route");
+            var good = Client(r => {
+                Assert(r.RequestUri.AbsoluteUri == url, "relay contacted with component acceleration disabled");
+                return Blob(r, actual);
+            });
+            asset.Fetch(new GitHubNetwork(false, 3, Client(Fail), good), path, null);
+            Assert(File.ReadAllBytes(path).SequenceEqual(actual), "official component bytes");
+        } finally { File.Delete(path); }
+    }
+    static void MusicWizardCases() {
+        var manager = new byte[MusicComponents.Manager.Size]; manager[0] = 77; manager[1] = 90;
+        var plugin = new byte[MusicComponents.Plugin.Size]; Array.Copy(bytes, plugin, 4);
+        int calls = 0, pluginCalls = 0;
+        var client = Client(r => {
+            Interlocked.Increment(ref calls);
+            if (r.RequestUri.AbsoluteUri.EndsWith(MusicComponents.Plugin.Url, StringComparison.Ordinal)) {
+                Interlocked.Increment(ref pluginCalls);
+                return r.RequestUri.Host == "ghfast.top" ? Blob(r, plugin) : Fail(r);
+            }
+            return r.RequestUri.Host == "gh-proxy.org" ? Blob(r, manager) : Fail(r);
+        });
+        var off = new GitHubNetwork(false, 0, client, client);
+        var on = new GitHubNetwork(true, 0, client, client);
+        Assert(MusicComponents.WizardOptions(off, true).GetAwaiter().GetResult() == "/ChinoAccel=0" && calls == 0,
+            "wizard probed with acceleration disabled");
+        Assert(MusicComponents.WizardOptions(on, false).GetAwaiter().GetResult().Contains("/ManagerRoute=proxy") && pluginCalls == 0,
+            "wizard probed an existing plugin");
+        Assert(MusicComponents.WizardOptions(on, true).GetAwaiter().GetResult() == "/ChinoAccel=1 /ManagerRoute=proxy /PluginRoute=fast",
+            "wizard did not pass independent route names");
+    }
     static int Main(string[] args) {
+        if (args.Contains("--live-music")) {
+            var network=DockUpdates.Network(true);
+            foreach(var asset in new[]{MusicComponents.Manager,MusicComponents.Plugin}){
+                string temp=Path.GetTempFileName();
+                try{
+                    Console.WriteLine("Checking "+Path.GetFileName(asset.Url));
+                    asset.Fetch(network,temp,Console.WriteLine);
+                    Assert(asset.Matches(temp),"downloaded component is not the pinned release");
+                }finally{File.Delete(temp);}
+            }
+            Console.WriteLine("PASS live verified public components (download only)");
+            return 0;
+        }
         new Random(312).NextBytes(bytes); bytes[0] = 80; bytes[1] = 75; bytes[2] = 3; bytes[3] = 4;
         using (var ms = new MemoryStream(bytes)) digest = DockUpdates.Digest(ms).ToLowerInvariant();
         json = "{\"tag_name\":\"" + Tag + "\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"id\":42,\"name\":\"" + Name +
             "\",\"size\":" + bytes.Length + ",\"digest\":\"sha256:" + digest + "\"}]}";
         MetadataAndRepair(); DownloadCases();
         Console.WriteLine("PASS official/relay metadata, pinned manifest, bad redirects, direct and system repair, exact ranges, fallback and digest checks");
+        int fixtureIndex = Array.IndexOf(args, "--music-fixtures");
+        string fixtures = fixtureIndex < 0 ? null : args[fixtureIndex + 1];
+        MusicCases(MusicComponents.Manager, true, fixtures);
+        MusicCases(MusicComponents.Plugin, false, fixtures);
+        MusicWizardCases();
+        Console.WriteLine("PASS component routes, proxy settings, wizard hints, MZ/ZIP validation, HTTPS and hash rejection" +
+            (fixtures == null ? "" : ", fixture fallback and direct bytes"));
         if (args.Contains("--live")) {
             var network = new GitHubNetwork(true, 0);
             var release = network.Latest();

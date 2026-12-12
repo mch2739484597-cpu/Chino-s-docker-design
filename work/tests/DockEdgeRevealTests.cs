@@ -25,6 +25,18 @@ internal static class DockEdgeRevealTests {
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
     [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd,uint key,byte alpha,uint flags);
 
+    const int PaintTestWindow=0x8002;
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,int message,IntPtr wp,IntPtr lp);
+    sealed class Page : Forms.Form {
+        protected override void WndProc(ref Forms.Message m){
+            if(m.Msg==PaintTestWindow){
+                BackColor=m.WParam==IntPtr.Zero?Drawing.Color.White:Drawing.Color.Black;
+                Refresh();return;
+            }
+            base.WndProc(ref m);
+        }
+    }
+
     // Present the same desktop boundary used by Explorer to the real z-order scan.
     // This transparent window sits behind our fixture and does not intercept input.
     // Without it, an unrelated user's restored window can correctly keep the test Dock hidden.
@@ -120,14 +132,24 @@ internal static class DockEdgeRevealTests {
                 // Freeze the fixture's list of running applications for the duration of the
                 // pointer sequence. Its normal edge polling and WPF rendering stay active.
                 ((DispatcherTimer)Field(window,"refresh")).Stop();
-                var center=new Drawing.Point(shelf.Left+shelf.Width/2,shelf.Top+shelf.Height/2);
+                Pump(700); // Let the in-flight app list finish sizing the shelf before positioning it.
+                shelf=(Drawing.Rectangle)resting.Invoke(window,null);
+                // An installed Dock also reacts to the real edge. Keep the test
+                // control to its right without closing or changing the running app.
+                window.Left+=(area.Right-shelf.Right-12)/VisualTreeHelper.GetDpi(window).DpiScaleX;
+                window.UpdateLayout();Pump(100);
+                shelf=(Drawing.Rectangle)resting.Invoke(window,null);
+                var label=(System.Windows.Controls.TextBlock)Field(status,"audio");
+                var p=label.PointToScreen(new Point(label.ActualWidth/2,label.ActualHeight/2));
+                var center=new Drawing.Point((int)p.X,shelf.Top+shelf.Height/2);
+                x=Math.Max(area.Left,Math.Min(area.Right-w,center.X-w/2));
                 var handle=new WindowInteropHelper(window).Handle;
                 var slide=(TranslateTransform)Field(window,"edgeSlide");
                 Func<bool> shown=()=>!(bool)Field(window,"dockHidden")&&slide.Y<.5;
                 Func<bool> hidden=()=>(bool)Field(window,"dockHidden")&&slide.Y>=window.Height;
-                Pump(700);
+                Console.WriteLine("Preview shelf {0}, sample point {1}",shelf,center);
                 Until(shown,"Another real window already obstructs the test shelf, or the preview never appeared");
-                move(Math.Max(area.Top,center.Y-h+24));
+                move(Math.Max(area.Top,shelf.Bottom-h+16));
                 Until(hidden,"A restored app overlapping the shelf did not hide the Dock");
                 Check(!(bool)Field(window,"maximized"),"Foreground unexpectedly maximized; floating overlap was not exercised");
                 foreach(int edgeX in new[]{screen.Left+1,screen.Right-2}){
@@ -135,7 +157,18 @@ internal static class DockEdgeRevealTests {
                     Until(shown,"Screen-bottom edge at x="+edgeX+" did not reveal the Dock");
                     Console.WriteLine("Reached screen edge x="+edgeX+"; shelf visible");
                     MovePointer(center);
-                    Until(()=>GetAncestor(WindowFromPoint(center),2)==handle,"Revealed shelf is not above the fixture");
+                    int hitPid;GetWindowThreadProcessId(GetAncestor(WindowFromPoint(center),2),out hitPid);
+                    Until(()=>GetAncestor(WindowFromPoint(center),2)==handle,"Revealed shelf is not above the fixture at "+center+"; hit="+hitPid+", preview="+Process.GetCurrentProcess().Id+", fixture="+fixture.Id);
+                    foreach(var dark in new[]{false,true,false}){
+                        Check(PostMessage(other,PaintTestWindow,new IntPtr(dark?1:0),IntPtr.Zero),"Fixture repaint failed");
+                        var response=Stopwatch.StartNew();
+                        Until(()=>((SolidColorBrush)label.Foreground).Color==(dark?Colors.White:Colors.Black),
+                            "Wrong status color after reveal over an ordinary window");
+                        Check(response.ElapsedMilliseconds<550,"Slow background update on the same window");
+                        Pump(160);
+                        Check(((SolidColorBrush)label.Foreground).Color==(dark?Colors.White:Colors.Black),"Unstable ink on hover");
+                        Console.WriteLine("PASS revealed status over {0} page, response in {1} ms",dark?"dark":"light",response.ElapsedMilliseconds-160);
+                    }
                     var hold=Stopwatch.StartNew();
                     while(hold.ElapsedMilliseconds<950){
                         Pump(40);
@@ -167,7 +200,7 @@ internal static class DockEdgeRevealTests {
             SetThreadDpiAwarenessContext(new IntPtr(-4));
             if(args[0]=="--fixture"){
                 using(var background=new DesktopBoundary())
-                using(var form=new Forms.Form{Text="Chino Dock edge test",TopMost=true,StartPosition=Forms.FormStartPosition.CenterScreen}){
+                using(var form=new Page{Text="Chino Dock edge test",BackColor=Drawing.Color.White,TopMost=true,StartPosition=Forms.FormStartPosition.CenterScreen}){
                     form.Shown+=(s,e)=>{form.Activate();Console.WriteLine(form.Handle.ToInt64());Console.Out.Flush();};
                     Forms.Application.Run(form);
                 }

@@ -19,9 +19,14 @@ $dock=[Windows.Window]::new()
 $dock.ShowActivated=$false;$dock.ShowInTaskbar=$false;$dock.WindowStyle='None';$dock.ResizeMode='NoResize'
 $dock.WindowStartupLocation='Manual';$dock.Width=650;$dock.Height=64
 $slot=[Windows.Controls.Grid]::new()
-$slot.Height=44;$slot.Width=440;$slot.HorizontalAlignment='Right';$slot.VerticalAlignment='Center'
+$slot.Height=44;$slot.HorizontalAlignment='Right';$slot.VerticalAlignment='Center'
 $dock.Content=$slot
 function Field($name){$type.GetField($name,$instance).GetValue($bar)}
+# Like the Dock, measure the available status width before sizing the host.
+function SetStatusWidth([double]$budget){
+    $slot.Width=$type.GetMethod('MeasureDockStatus',$instance).Invoke($bar,@($budget))
+    $dock.UpdateLayout()
+}
 function SetEdge([bool]$bottom){
     $setHost=$type.GetMethod('SetDockHost',$instance)
     if($Embedded -and !$bottom){$setHost.Invoke($bar,@($null,$null));$dock.Hide();$bar.Show()}
@@ -31,7 +36,7 @@ function SetEdge([bool]$bottom){
     $bar.Top=if($bottom){[Windows.SystemParameters]::PrimaryScreenHeight-$bar.Height-8}else{8}
     if($Embedded -and $bottom){
         $dock.Left=$bar.Left;$dock.Top=[Windows.SystemParameters]::PrimaryScreenHeight-$dock.Height-8
-        $dock.Show();$setHost.Invoke($bar,@($slot,$dock));$dock.UpdateLayout()
+        $dock.Show();$setHost.Invoke($bar,@($slot,$dock));SetStatusWidth 560
         $script:surface=$slot;$script:presentationWindow=$dock
         if($bar.IsVisible){throw 'Service window was still visible'}
     }else{$script:surface=$bar;$script:presentationWindow=$bar}
@@ -49,6 +54,8 @@ function ClickPoint($point,$owner,[bool]$right){
     $xy=[GeometryCheck+Pt]::new([int]$point.X,[int]$point.Y)
     [void][GeometryCheck]::SetCursorPos($xy.X,$xy.Y)
     Pump 30
+    $actual=[GeometryCheck+Pt]::new(0,0)
+    if(![GeometryCheck]::GetCursorPos([ref]$actual) -or $xy.X -ne $actual.X -or $xy.Y -ne $actual.Y){throw 'Pointer moved away. Skipping mouse input.'}
     $target=[GeometryCheck]::GetAncestor([GeometryCheck]::WindowFromPoint($xy),2)
     if($target -ne $owner){throw 'A different window covers the target. Skipping mouse input.'}
     if($right){
@@ -123,7 +130,7 @@ try{
     'PASS calendar fits a short display'
     SetEdge $true
     if($Embedded){
-        $slot.Width=185;$dock.UpdateLayout()
+        SetStatusWidth 185
         $more=Field moreButton
         if(!$more.IsVisible){throw 'Missing compact status menu'}
         $deviceLabels=Field bottomLabels
@@ -154,7 +161,7 @@ try{
         foreach($title in '应用','文件'){
             if($compact.Items.Header -contains $title){throw "Top-only $title leaked into bottom overflow menu"}
         }
-        $compact.IsOpen=$false;$slot.Width=440;$dock.UpdateLayout();Pump 180
+        $compact.IsOpen=$false;SetStatusWidth 560;Pump 180
         if($more.IsVisible){throw 'Status shortcuts did not return at full width'}
         'PASS narrow desktop/tablet status bars keep three device shortcuts usable and place secondary power actions in overflow'
     }

@@ -43,6 +43,13 @@ internal static class NativeCoexistenceTests {
     [DllImport("user32")]static extern IntPtr WindowFromPoint(Drawing.Point point);
     [DllImport("user32")]static extern IntPtr GetAncestor(IntPtr h,int mode);
     [DllImport("user32")]static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32")]static extern int GetWindowLong(IntPtr window,int index);
+    [DllImport("user32")]static extern int SetWindowLong(IntPtr window,int index,int value);
+    [DllImport("gdi32")]static extern IntPtr CreateRectRgn(int left,int top,int right,int bottom);
+    [DllImport("gdi32")]static extern int GetRgnBox(IntPtr region,out Bounds rect);
+    [DllImport("gdi32")]static extern bool DeleteObject(IntPtr region);
+    [DllImport("user32")]static extern int SetWindowRgn(IntPtr h,IntPtr region,bool redraw);
+    [DllImport("user32")]static extern int GetWindowRgn(IntPtr h,IntPtr region);
     [DllImport("user32")]static extern bool GetWindowRect(IntPtr h,out Bounds rect);
     [StructLayout(LayoutKind.Sequential)] struct Bounds{public int Left,Top,Right,Bottom;}
     static void Check(bool condition,string message){if(!condition)throw new Exception(message);}
@@ -88,12 +95,42 @@ internal static class NativeCoexistenceTests {
             IntPtr.Zero,IntPtr.Zero,module,IntPtr.Zero);
         Native(h!=IntPtr.Zero,"Create fixture");Place(h,bounds);return h;
     }
+    // Model Explorer's hover lifetime at the message boundary. A shell that is
+    // assisted by the Dock needs to observe the matching departure as well.
+    sealed class TrayInput : Forms.NativeWindow {
+        internal Drawing.Rectangle Open,Closed;
+        internal bool Enabled,IgnoreLeave;
+        internal int Moves,Leaves,IgnoreMoves;
+        void Slide(Drawing.Rectangle rect){
+            Native(SetWindowPos(Handle,IntPtr.Zero,rect.Left,rect.Top,rect.Width,rect.Height,0x14),"Cannot slide simulated Explorer");
+        }
+        protected override void WndProc(ref Forms.Message message){
+            if(Enabled&&message.Msg==0x200){
+                Moves++;
+                if(Moves>IgnoreMoves)Slide(Open);
+            }else if(Enabled&&message.Msg==0x2a3){
+                Leaves++;
+                if(!IgnoreLeave)Slide(Closed);
+            }
+            base.WndProc(ref message);
+        }
+    }
     // Explorer owns its own input queue. A second message-pumping thread ensures
     // that SWP_ASYNCWINDOWPOS and posted mouse messages cross that boundary.
     sealed class TrayThread : IDisposable {
         internal IntPtr Handle;
         readonly Thread thread;
         Dispatcher dispatcher;
+        readonly TrayInput input=new TrayInput();
+        internal void EnableHover(Drawing.Rectangle open,Drawing.Rectangle closed,int ignore,bool ignoreLeave=false){
+            dispatcher.Invoke(new Action(()=>{
+                input.Open=open;input.Closed=closed;input.IgnoreMoves=ignore;
+                input.Moves=input.Leaves=0;input.Enabled=true;input.IgnoreLeave=ignoreLeave;
+                Place(Handle,closed);
+            }));
+        }
+        internal int Count(bool moves){return dispatcher.Invoke(new Func<int>(()=>moves?input.Moves:input.Leaves));}
+        internal void EndHover(){dispatcher.Invoke(new Action(()=>input.Enabled=false));}
         internal TrayThread(Drawing.Rectangle rect){
             Exception failure=null;
             using(var ready=new ManualResetEventSlim()){
@@ -101,17 +138,196 @@ internal static class NativeCoexistenceTests {
                     try{
                         SetThreadDpiAwarenessContext(new IntPtr(-4));
                         Handle=Fixture("Shell_TrayWnd",0x80000000,rect);
+                        input.AssignHandle(Handle);
                         dispatcher=Dispatcher.CurrentDispatcher;
                     }
                     catch(Exception error){failure=error;}
                     finally{ready.Set();}
-                    if(failure==null)try{Dispatcher.Run();}finally{DestroyWindow(Handle);}
+                    if(failure==null)try{Dispatcher.Run();}finally{input.ReleaseHandle();DestroyWindow(Handle);}
                 });
                 thread.SetApartmentState(ApartmentState.STA);thread.Start();ready.Wait();
             }
             if(failure!=null)throw failure;
         }
         public void Dispose(){dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);thread.Join();}
+    }
+    static void HoverLifecycle(Assembly asm,TrayThread shell,IntPtr app,Drawing.Rectangle monitor,
+        Drawing.Rectangle open,Drawing.Rectangle closed,int ignoreMoves){
+        shell.EnableHover(open,closed,ignoreMoves);
+        Place(app,monitor);
+        var hoverType=asm.GetType("NativeTaskbarHover",true);
+        var track=hoverType.GetMethod("Track",Members);
+        var hover=(IDisposable)Activator.CreateInstance(hoverType,true);
+        var cursor=new Drawing.Point(monitor.Left+monitor.Width/2,monitor.Bottom-1);
+        var middle=new Drawing.Point(cursor.X,open.Top+open.Height/2);
+        var away=new Drawing.Point(cursor.X,monitor.Top+monitor.Height/2);
+        int now=2000,originalBand=GetWindowLong(shell.Handle,-20)&8;
+        Action<Drawing.Point> tick=p=>{
+            track.Invoke(hover,new object[]{shell.Handle,app,monitor,p,monitor.Contains(p)&&p.Y>=monitor.Bottom-2,now});
+            Pump(50);now+=50;
+        };
+        try{
+            for(int i=0;i<30&&(Top(shell.Handle)!=open.Top||GetAncestor(WindowFromPoint(middle),2)!=shell.Handle);i++)tick(cursor);
+            Check(Top(shell.Handle)==open.Top&&GetAncestor(WindowFromPoint(middle),2)==shell.Handle,
+                "Covered app did not hand the actual clickable row to Explorer (top="+Top(shell.Handle)+
+                ", expected="+open.Top+", moves="+shell.Count(true)+", hit="+GetAncestor(WindowFromPoint(middle),2)+", tray="+shell.Handle+")");
+            for(int i=0;i<3;i++)tick(middle);
+            Check(Top(shell.Handle)==open.Top,"Leaving the bottom pixel for a taskbar button prematurely hid the row");
+            for(int i=0;i<25&&Top(shell.Handle)!=closed.Top;i++)tick(away);
+            Check(Top(shell.Handle)==closed.Top&&shell.Count(false)==1,"Assisted Explorer hover never received its matching leave");
+            for(int i=0;i<3;i++)tick(away);
+            Check(shell.Count(false)==1,"Repeated leave while pointer was stationary on desktop");
+            Check((GetWindowLong(shell.Handle,-20)&8)==originalBand,"Explorer's previous z-order band was not restored");
+            Console.WriteLine("PASS cross-thread native hover, "+shell.Count(true)+" move(s), one matching leave, clickable row retracts");
+        }finally{hover.Dispose();shell.EndHover();}
+    }
+    static void SettingsPolicy(Assembly asm){
+        var flags=asm.GetType("DockFeature",true);
+        var setting=asm.GetType("DockSettings",true).GetMethod("NativeTaskbarAutoHide",Members);
+        int dock=(int)Enum.Parse(flags,"Dock"),keep=(int)Enum.Parse(flags,"ShowNativeTaskbar"),
+            follow=(int)Enum.Parse(flags,"FollowNativeTaskbarSetting");
+        foreach(bool enabled in new[]{false,true})foreach(bool native in new[]{false,true})foreach(bool optOut in new[]{false,true}){
+            var features=Enum.ToObject(flags,(enabled?dock:0)|(native?keep:0)|(optOut?follow:0));
+            bool result=(bool)setting.Invoke(null,new[]{features});
+            Check(result==(enabled&&(!native||!optOut)),"Incorrect native auto-hide policy for "+features);
+        }
+    }
+    [DllImport("user32")]static extern bool ShowWindow(IntPtr window,int cmd);
+    [DllImport("user32")]static extern bool IsIconic(IntPtr window);
+    static void CustomWindows(Assembly asm,TrayThread shell,Drawing.Rectangle monitor,Drawing.Rectangle visible,Drawing.Rectangle hidden){
+        var session=asm.GetType("FullscreenSession",true);
+        Func<IntPtr,bool> canReveal=h=>{
+            session.GetMethod("Observe",Members).Invoke(null,new object[]{h});
+            return (bool)session.GetMethod("AllowsTaskbarReveal",Members).Invoke(null,new object[]{h});
+        };
+        var chat=Fixture("Chrome_WidgetWin_1",0x15070000,monitor);
+        try{
+            Check(IsZoomed(chat)&&canReveal(chat),"Maximized ChatGPT-style app mistaken for a presentation");
+            Native(SetWindowPos(chat,new IntPtr(-1),0,0,0,0,0x13),"Put test app in topmost band");
+            HoverLifecycle(asm,shell,chat,monitor,visible,hidden,1);
+        }finally{DestroyWindow(chat);}
+        var game=Fixture("ChinoTestPresentation",0x90000000,monitor);
+        try{
+            Check(!canReveal(game),"Borderless presentation should retain its physical edge");
+            // Leave presentation but keep monitor-sized custom client geometry.
+            SetWindowLong(game,-16,GetWindowLong(game,-16)|0x40000|0x10000);
+            Check(canReveal(game),"Recent full-screen flag suppressed an ordinary resizable window");
+            var native=session.GetMethod("UseNativeSwitch",Members);
+            Check((bool)native.Invoke(null,new object[]{game}),"Changed non-minimized presentation policy");
+            ShowWindow(game,6);
+            Check(IsIconic(game)&&!(bool)native.Invoke(null,new object[]{game}),
+                "Previous full-screen geometry disabled the custom maximize restore");
+            SetWindowLong(game,-16,GetWindowLong(game,-16)&~(0x40000|0x10000));
+            Check((bool)native.Invoke(null,new object[]{game}),"Borderless presentation lost native restore");
+            Console.WriteLine("PASS minimized custom frame eligible for expansion; borderless presentation retains native restore");
+        }
+        finally{DestroyWindow(game);}
+        var desktop=Fixture("Progman",0x90000000,monitor);
+        try{
+            Check(canReveal(desktop),"Desktop must permit native taskbar reveal");
+            HoverLifecycle(asm,shell,desktop,monitor,visible,hidden,0);
+        }finally{DestroyWindow(desktop);}
+        Console.WriteLine("PASS desktop, standard and ChatGPT-style maximized windows, topmost retry, borderless presentation, native auto-hide choices");
+    }
+    static bool OriginalRegion(IntPtr tray,Drawing.Rectangle expected){
+        IntPtr region=CreateRectRgn(0,0,0,0);
+        try{
+            Bounds box;
+            return GetWindowRgn(tray,region)==2&&GetRgnBox(region,out box)==2&&
+                Drawing.Rectangle.FromLTRB(box.Left,box.Top,box.Right,box.Bottom)==expected;
+        }finally{DeleteObject(region);}
+    }
+    static void StuckTaskbar(Window dock,IntPtr office,TrayThread shell,Drawing.Rectangle monitor,
+        Drawing.Rectangle visible,Drawing.Rectangle hidden){
+        var type=dock.GetType();
+        var check=type.GetMethod("CheckIdleTaskbar",Members);
+        var boundary=type.GetField("dockBottomPixels",Members);
+        var parked=type.GetField("parkedTaskbar",Members);
+        var nativeBottom=type.Assembly.GetType("ScreenEdge",true).GetMethod("VisibleNativeBottom",Members);
+        var normal=Fixture("ChinoNormalTaskbarTest",0x10cf0000,
+            new Drawing.Rectangle(monitor.Left+25,monitor.Top+25,monitor.Width/2,monitor.Height/2));
+        var desktop=Fixture("WorkerW",0x90000000,monitor);
+        var parkedBand=new Drawing.Rectangle(2,1,visible.Width-4,visible.Height-2);
+        var away=new Drawing.Point(monitor.Left+monitor.Width/2,monitor.Top+monitor.Height/2);
+        var edge=new Drawing.Point(away.X,monitor.Bottom-1);
+        var row=new Drawing.Point(visible.Left+30,visible.Top+visible.Height/2);
+        IntPtr tray=shell.Handle;
+        shell.EnableHover(visible,hidden,0,true);
+        try{
+            Place(tray,visible);
+            var region=CreateRectRgn(parkedBand.Left,parkedBand.Top,parkedBand.Right,parkedBand.Bottom);
+            Native(SetWindowRgn(tray,region,true)!=0,"Install simulated Explorer's original clip");
+            Func<bool> isParked=()=>(IntPtr)parked.GetValue(dock)==tray;
+            Action<IntPtr,Drawing.Point,bool> track=(front,mouse,autoHide)=>{
+                boundary.SetValue(dock,nativeBottom.Invoke(null,new object[]{tray,monitor,monitor.Bottom}));
+                check.Invoke(dock,new object[]{tray,front,monitor,mouse,(Func<bool>)(()=>autoHide)});
+            };
+            Action expectOpen=()=>{
+                Check(!isParked()&&OriginalRegion(tray,parkedBand),"Did not return Explorer's original window region");
+                Check(GetAncestor(WindowFromPoint(row),2)==tray,"Restored native taskbar is not clickable");
+            };
+            Action expectParked=()=>{
+                Check(isParked()&&!OriginalRegion(tray,parkedBand),"Exposed taskbar did not retract");
+                Check(GetAncestor(WindowFromPoint(row),2)!=tray,"Hidden taskbar still receives clicks");
+            };
+            Action<IntPtr,Drawing.Point,bool> dwell=(front,mouse,autoHide)=>{
+                int previous=shell.Count(false);
+                var watch=Stopwatch.StartNew();
+                while(watch.ElapsedMilliseconds<(autoHide?2200:1800)&&!isParked()){
+                    track(front,mouse,autoHide);
+                    Pump(45);
+                }
+                Check(shell.Count(false)==previous+1,"Explorer did not get one opportunity to retract naturally");
+                if(autoHide)expectParked();else expectOpen();
+            };
+            dwell(desktop,away,false);
+            track(desktop,edge,true);
+            dwell(desktop,away,true);
+            track(desktop,edge,true);expectOpen();
+            dwell(desktop,away,true);
+            // Switching the front window with the pointer still away must not bring
+            // back Explorer's stuck row. Reaching the edge explicitly must still work.
+            track(office,away,true);expectParked();
+            track(office,edge,true);expectOpen();
+            int leavesBefore=shell.Count(false);
+            var onButton=Stopwatch.StartNew();
+            while(onButton.ElapsedMilliseconds<1700){track(office,row,true);Pump(55);}
+            expectOpen();
+            Check(shell.Count(false)==leavesBefore,"Pointer still on a taskbar button generated a leave");
+            // Same Y as the gap between Dock and tray, but outside either side of
+            // the glass. Holding this part of an application should let Explorer fold.
+            var nearLeft=new Drawing.Point(monitor.Left+8,visible.Top-4);
+            var nearRight=new Drawing.Point(monitor.Right-9,visible.Top-4);
+            Check(GetAncestor(WindowFromPoint(nearLeft),2)!=tray&&
+                GetAncestor(WindowFromPoint(nearRight),2)!=tray,"Side probes hit Explorer");
+            dwell(office,nearLeft,true);
+            track(normal,away,true);expectParked();
+            track(normal,edge,true);expectOpen();
+            dwell(normal,nearRight,true);
+            // Explorer can also open a flyout by keyboard while its row is parked.
+            var popup=Fixture("ControlCenterWindow",0x90000000,new Drawing.Rectangle(
+                monitor.Right-230,visible.Top-200,210,190));
+            try{track(popup,away,true);expectOpen();}
+            finally{DestroyWindow(popup);}
+            dwell(normal,away,true);
+            // guardReady enables the real option change path. The recovery guard
+            // is never started in preview, so no appbar preference can be written.
+            type.GetField("guardReady",Members).SetValue(dock,true);
+            var featureType=type.Assembly.GetType("DockFeature",true);
+            var apply=type.GetMethod("ApplyFeatures",Members);
+            apply.Invoke(dock,new object[]{Enum.Parse(featureType,"Dock,ShowNativeTaskbar,FollowNativeTaskbarSetting"),false});
+            expectOpen();
+            apply.Invoke(dock,new object[]{Enum.Parse(featureType,"Dock,ShowNativeTaskbar"),false});
+            dwell(office,away,true);
+            dock.Close();
+            expectOpen();
+            Console.WriteLine("PASS stubborn taskbar retracts on desktop and over normal/maximized apps, stays hidden across switches, and restores Explorer's clickable region on edge, option disable and Dock exit");
+        }finally{
+            shell.EndHover();
+            SetWindowRgn(tray,IntPtr.Zero,true);
+            DestroyWindow(desktop);
+            DestroyWindow(normal);
+        }
     }
     static void Test(Assembly asm){
         Check(FindWindow("Shell_TrayWnd",null)==IntPtr.Zero,"This must run on a private desktop");
@@ -131,14 +347,9 @@ internal static class NativeCoexistenceTests {
             var native=edge.GetMethod("NativeBottom",Members);
             int boundary=(int)native.Invoke(null,new object[]{monitor,monitor.Bottom});
             Check(boundary>=monitor.Bottom-2,"Dock reserved "+(monitor.Bottom-boundary)+" px for a tray behind the maximized app");
-            var reveal=edge.GetMethod("RevealNativeTaskbarAtEdge",Members);
-            Check(reveal!=null,"Missing native reveal");
-            reveal.Invoke(null,new object[]{tray,monitor,pointer});
-            var wait=Stopwatch.StartNew();
-            while(wait.ElapsedMilliseconds<600&&GetAncestor(WindowFromPoint(pointer),2)!=tray)Pump(8);
-            Check(GetAncestor(WindowFromPoint(pointer),2)==tray,"Native taskbar does not own the bottom pixel after reveal");
-            Console.WriteLine("PASS maximized HWND occludes tray, no phantom gap, bottom reach restores native hit ownership");
-
+            HoverLifecycle(asm,shell,office,monitor,visible,hidden,0);
+            SettingsPolicy(asm);
+            CustomWindows(asm,shell,monitor,visible,hidden);
             Place(tray,hidden);
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
@@ -167,16 +378,41 @@ internal static class NativeCoexistenceTests {
                 Check(!held(shelf.Left-15,shelf.Bottom)&&!held(center,visible.Top-300),
                     "Leaving the two bars still holds the Dock");
                 Console.WriteLine("PASS taskbar hold for 650 ms, crossing "+(visible.Top-shelf.Bottom)+" physical pixels into the glass, exit clears hold");
+                var tile=((IEnumerable<FrameworkElement>)type.GetField("tiles",Members).GetValue(dock)).First();
+                var tileCenter=tile.PointToScreen(new Point(tile.ActualWidth*.5,tile.ActualHeight*.5));
+                var aim=new Drawing.Point((int)tileCenter.X,(int)tileCenter.Y);
+                Check(GetAncestor(WindowFromPoint(aim),2)==hwnd,"Test pointer did not start over the actual Dock icon");
+                int raised=Top(hwnd);
+                // Hold the real tile from mouse-down to mouse-up while Explorer retracts.
+                // The private desktop does not receive hardware input from the user's cursor.
+                var pressed=type.GetField("pressedTile",Members);
+                pressed.SetValue(dock,tile.Parent);
+                try{
+                    MotionSamples(dock,hwnd,tray,hidden);
+                    Check(Top(hwnd)==raised&&GetAncestor(WindowFromPoint(aim),2)==hwnd,
+                        "Explorer folded: the pressed icon moved "+(Top(hwnd)-raised)+" px and the fixed pointer now hits Dock="+
+                        (GetAncestor(WindowFromPoint(aim),2)==hwnd));
+                }finally{pressed.SetValue(dock,null);}
+                var keepTarget=type.GetMethod("HoldForShelfInput",Members);
+                Check((bool)keepTarget.Invoke(dock,new object[]{aim}),"The same target stopped holding on hover");
+                Check(!(bool)keepTarget.Invoke(dock,new object[]{pointer}),"The native taskbar edge incorrectly holds the target");
+                Console.WriteLine("PASS native tray closed while Dock retained the aimed/pressed icon at "+aim);
                 CheckMotion(MotionSamples(dock,hwnd,tray,hidden),height-2);
-            }finally{dock.Close();app.Shutdown();}
+                StuckTaskbar(dock,office,shell,monitor,visible,hidden);
+            }finally{if(dock.IsLoaded)dock.Close();app.Shutdown();}
         }finally{DestroyWindow(office);}
         }
     }
     [STAThread] static int Main(string[] args){
         try{
+            if(args.Contains("--app-window"))return DockSwitchTests.Fixture(args[1]);
             if(args.Contains("--private")){
                 SetThreadDpiAwarenessContext(new IntPtr(-4));
-                PanelSettingsTests.PrivateRegistry(args[1],()=>Test(Assembly.LoadFrom(args[0])));
+                PanelSettingsTests.PrivateRegistry(args[1],()=>{
+                    var asm=Assembly.LoadFrom(args[0]);
+                    if(args.Contains("--switch"))DockSwitchTests.Run(asm);
+                    else Test(asm);
+                });
                 return 0;
             }
             var name="Chino-NativeCoexistence-"+Guid.NewGuid().ToString("N");
@@ -185,6 +421,7 @@ internal static class NativeCoexistenceTests {
             try{
                 var exe=Assembly.GetExecutingAssembly().Location;
                 var command=new System.Text.StringBuilder("\""+exe+"\" \""+args[0]+"\" \""+args[1]+"\" --private");
+                if(args.Contains("--switch"))command.Append(" --switch");
                 var start=new Startup{Size=Marshal.SizeOf(typeof(Startup)),Desktop=name};
                 Handles child;
                 Native(CreateProcess(exe,command,IntPtr.Zero,IntPtr.Zero,true,0,IntPtr.Zero,null,ref start,out child),"Start test on isolated desktop");

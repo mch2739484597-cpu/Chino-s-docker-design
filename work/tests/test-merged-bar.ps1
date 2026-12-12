@@ -4,6 +4,9 @@
     [switch]$InspectRunning,
     [switch]$EdgeReveal,
     [switch]$NativeCoexistence,
+    [switch]$MaximizedSwitch,
+    [switch]$LiveGlass,
+    [switch]$MergedContrast,
     [string]$ScreenshotPath,
     [int]$TargetProcessId=0
 )
@@ -51,6 +54,7 @@ public static class MergedDockDpi {
         $crop.Inflate(22*$scale,15*$scale)
         $visible=$dock.Current.BoundingRectangle
         $crop.Intersect($visible)
+        if($crop.IsEmpty){throw 'Dock is concealed. Reveal it before taking a cropped screenshot.'}
         $x=[int][Math]::Floor($crop.Left);$y=[int][Math]::Floor($crop.Top)
         $w=[int][Math]::Ceiling($crop.Right)-$x;$h=[int][Math]::Ceiling($crop.Bottom)-$y
         if($w -lt 1 -or $h -lt 1){throw 'Empty capture area'}
@@ -80,11 +84,15 @@ try{
     $probe=Join-Path $scratch 'MergedBarTests.exe'
     $hive=Join-Path $scratch 'test.hiv'
     $refs=@('System.Drawing','System.Xaml','WPF\PresentationFramework','WPF\WindowsBase','WPF\PresentationCore','WPF\UIAutomationTypes') | ForEach-Object {"/r:$fx\$_.dll"}
-    $testClass=if($NativeCoexistence){'NativeCoexistenceTests'}elseif($EdgeReveal){'DockEdgeRevealTests'}else{'MergedBarTests'}
-    if($EdgeReveal -or $NativeCoexistence){$refs+="/r:$fx\System.Windows.Forms.dll"}
-    & "$fx\csc.exe" /nologo /codepage:65001 "/platform:$Architecture" "/out:$probe" "/main:$testClass" @refs (Join-Path $PSScriptRoot 'PanelSettingsTests.cs') (Join-Path $PSScriptRoot "$testClass.cs")
+    $testClass=if($NativeCoexistence -or $MaximizedSwitch){'NativeCoexistenceTests'}elseif($EdgeReveal){'DockEdgeRevealTests'}elseif($LiveGlass){'DockGlassTests'}else{'MergedBarTests'}
+    $extraSources=@()
+    if($EdgeReveal -or $NativeCoexistence -or $MaximizedSwitch){$refs+="/r:$fx\System.Windows.Forms.dll"}
+    if($testClass -eq 'NativeCoexistenceTests'){$extraSources+=Join-Path $PSScriptRoot 'DockSwitchTests.cs'}
+    & "$fx\csc.exe" /nologo /codepage:65001 "/platform:$Architecture" "/out:$probe" "/main:$testClass" @refs (Join-Path $PSScriptRoot 'PanelSettingsTests.cs') (Join-Path $PSScriptRoot "$testClass.cs") @extraSources
     if($LASTEXITCODE){throw 'Unable to compile merged bar checks'}
     $probeArgs=@($app,$hive,$PSCommandPath)
+    if($MaximizedSwitch){$probeArgs+='--switch'}
+    if($MergedContrast){$probeArgs+='--contrast'}
     if($ScreenshotPath){$probeArgs+=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ScreenshotPath)}
     & $probe @probeArgs
     if($LASTEXITCODE){throw 'Merged bar integration failure'}

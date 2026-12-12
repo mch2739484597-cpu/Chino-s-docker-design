@@ -75,7 +75,14 @@ internal static class MergedBarTests {
         Check(wifi.IsVisible&&wifi.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any(i=>i.Child is System.Windows.Shapes.Path),
             "The dedicated bottom Wi-Fi wave icon is missing");
         var clock=(TextBlock)Field(status,"time");
-        Check(clock.FontSize>=16&&((TextBlock)Field(status,"audio")).FontSize>=20,"Merged status glyphs or clock rendered at the old small sizes");
+        var runs=clock.Inlines.OfType<System.Windows.Documents.Run>().ToArray();
+        Check(runs.Length==2&&runs[0].FontSize>=15&&runs[1].FontSize>=11&&runs[1].FontSize<=12.5&&
+            runs[0].Text.Length==5&&runs[1].Text.Length==10&&runs[1].Text[4]=='/'&&runs[1].Text[7]=='/',
+            "Clock must keep a full date below a prominent time");
+        Check(clock.Text.Replace("\r","")==runs[0].Text+"\n"+runs[1].Text,"Plain clock text does not match the displayed date");
+        Check(clock.ActualWidth<=Named(dock,"日历和通知").ActualWidth-12&&clock.ActualHeight<=40,
+            "Insufficient date inset or line spacing");
+        Check(((TextBlock)Field(status,"audio")).FontSize>=20,"Merged status glyphs rendered at the old small sizes");
         var pack=(FrameworkElement)Field(status,"bottomTools");
         var packBounds=Bounds(pack);
         Check(packBounds.Height>=43.5*scale,"Full-width status row shrank inside its viewbox");
@@ -208,6 +215,14 @@ internal static class MergedBarTests {
             Check(Math.Abs(rest-1)<.005&&peak>1.025&&entering[0]<peak-.005&&
                 entering.Select(v=>Math.Round(v,3)).Distinct().Count()>=4,"Missing gradual hover growth: "+name);
             Check(rect==Bounds(cell),"Hover moved the button hit target: "+name);
+            if(name=="日历和通知"){
+                var clock=(TextBlock)Field(status,"time");
+                var face=Bounds(clock);
+                var inset=(cell.ActualWidth-peak*clock.ActualWidth)/2;
+                Check(inset>=4.5&&face.Left>=rect.Left&&face.Right<=rect.Right&&face.Top>=Bounds((FrameworkElement)Field(dock,"shelf")).Top,
+                    "Date crossed calendar hit area or glass during hover");
+                Console.WriteLine("PASS calendar peak scale {0:0.000}, minimum side inset {1:0.00} DIP",peak,inset);
+            }
             if(name=="蓝牙设备"){
                 double adjacent=Zoom(Named(dock,"Wi-Fi")),distant=Zoom(Named(dock,"HardwareBrand"));
                 Check(adjacent>1.001&&adjacent<entering.Last()&&distant<adjacent,"Hover did not attenuate across adjacent status buttons");
@@ -235,6 +250,78 @@ internal static class MergedBarTests {
             Check(p.ExitCode==0,"Live UIA failed: "+p.StandardError.ReadToEnd());
         }
     }
+    static void CaptureStrip(Window dock,Window status,string file,string scene){
+        if(String.IsNullOrEmpty(file))return;
+        var strip=Bounds((FrameworkElement)Field(status,"bottomTools"));
+        var glass=Bounds((FrameworkElement)Field(dock,"shelf"));
+        int x=(int)strip.Left-8,y=(int)glass.Top-2;
+        using(var frame=new System.Drawing.Bitmap((int)Math.Ceiling(glass.Right)-x+3,(int)Math.Ceiling(glass.Height)+5)){
+            using(var g=System.Drawing.Graphics.FromImage(frame))
+                g.CopyFromScreen(x,y,0,0,frame.Size);
+            frame.Save(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(file),
+                System.IO.Path.GetFileNameWithoutExtension(file)+"-"+scene+".png"),System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+    // A controlled backdrop behind the actual WPF shelf keeps the same HWND and
+    // focus while changing pixels. Exercise the production async sampler and bindings.
+    static void TestContrast(Assembly asm,string screenshot){
+        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
+        var dock=(Window)Activator.CreateInstance(asm.GetType("Dock"),new object[]{true});
+        try{
+            dock.Show();Wait();
+            var features=Enum.Parse(asm.GetType("DockFeature"),"Dock, Bar, BottomBar");
+            dock.GetType().GetMethod("ApplyFeatures",Members).Invoke(dock,new object[]{features,false});
+            Wait(550);
+            ((DispatcherTimer)Field(dock,"refresh")).Stop();
+            dock.Top=Math.Max(0,dock.Top-155);
+            var root=(Grid)dock.Content;
+            var panel=new Grid{IsHitTestVisible=false};
+            var paper=new TextBlock{Text="任务栏示例文字  12/31  文档与应用    95%  电源和网络    12/31  文档与应用",
+                FontSize=15,FontWeight=FontWeights.Medium,HorizontalAlignment=HorizontalAlignment.Left,
+                VerticalAlignment=VerticalAlignment.Top,Visibility=Visibility.Hidden};
+            root.Children.Insert(0,panel);
+            panel.Children.Add(paper);
+            var status=(Window)Field(dock,"status");
+            var clock=(Button)Named(dock,"日历和通知");
+            var audio=(Button)Named(dock,"声音输出");
+            var origin=clock.TranslatePoint(new Point(0,clock.ActualHeight/2-10),panel);
+            paper.Margin=new Thickness(Math.Max(0,origin.X-45),origin.Y,0,0);
+            var update=dock.GetType().GetMethod("UpdateBottomContrast",Members);
+            var errors=new List<string>();
+            var scenes=new[]{"paper","night","split","text","nightText","blue","amber","colorSplit","paperAgain"};
+            foreach(var scene in scenes){
+                bool dark=scene=="night"||scene=="nightText"||scene=="blue";
+                bool split=scene=="split"||scene=="colorSplit";
+                var light=scene=="amber"||scene=="colorSplit"?Color.FromRgb(255,192,99):Color.FromRgb(249,250,252);
+                var deep=scene=="blue"||scene=="colorSplit"?Color.FromRgb(25,57,108):Color.FromRgb(20,24,35);
+                if(split){
+                    double boundary=(origin.X+clock.ActualWidth+6)/panel.ActualWidth;
+                    var gradient=new LinearGradientBrush{StartPoint=new Point(0,0),EndPoint=new Point(1,0)};
+                    gradient.GradientStops.Add(new GradientStop(deep,boundary));
+                    gradient.GradientStops.Add(new GradientStop(light,boundary));
+                    panel.Background=gradient;
+                }else panel.Background=new SolidColorBrush(dark?deep:light);
+                paper.Foreground=dark?Brushes.White:Brushes.Black;
+                paper.Visibility=scene=="text"||scene=="nightText"?Visibility.Visible:Visibility.Hidden;
+                dock.UpdateLayout();Wait(60);
+                for(int i=0;i<5;i++){
+                    update.Invoke(dock,new object[]{Field(dock,"lastApplication")});
+                    Wait(105);
+                }
+                CaptureStrip(dock,status,screenshot,scene);
+                Console.WriteLine("scene {0} clock {1} sound {2} width {3:0.0} height {4:0.0}",scene,clock.Foreground,audio.Foreground,
+                    ((TextBlock)Field(status,"time")).ActualWidth,((TextBlock)Field(status,"time")).ActualHeight);
+                foreach(var button in (IEnumerable<Button>)status.GetType().GetMethod("BottomInkButtons",Members).Invoke(status,null)){
+                    bool onDark=dark||(split&&Bounds(button).Left<Bounds(clock).Right);
+                    var color=((SolidColorBrush)button.Foreground).Color;
+                    if(onDark?color.G<210:color.G>45)errors.Add(scene+" "+AutomationProperties.GetName(button)+" "+color);
+                }
+            }
+            Check(errors.Count==0,"Incorrect merged contrast: "+String.Join(", ",errors));
+            Console.WriteLine("PASS {0} live merged shelf backgrounds on the same window and all visible status buttons",scenes.Length);
+        }finally{dock.Close();app.Shutdown();}
+    }
     static void Test(Assembly asm,string script,string screenshot){
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
@@ -254,6 +341,9 @@ internal static class MergedBarTests {
                 if(index==1)VerifyMerged(dock,status);
                 else {
                     Check(status.IsVisible&&Bounds(status).Top<Bounds(dock).Top,"Standalone status did not return to top");
+                    var topTime=(TextBlock)Field(status,"time");
+                    Check(topTime.FontSize==13&&topTime.Text.Length==5&&Double.IsNaN(topTime.LineHeight)&&
+                        Field(status,"mergedSurface")==null,"Merged date or backing leaked into the top bar");
                     var step=status.GetType().GetMethod("StepBottomMotion",Members);
                     Check(!(bool)step.Invoke(status,new object[]{new Point(40,15),1.0/60}),"Bottom motion remained active after returning to top");
                     foreach(string label in Labels.Where(l=>l!="控制中心"))Named(status,label);
@@ -278,7 +368,10 @@ internal static class MergedBarTests {
         try{
             SetThreadDpiAwarenessContext(new IntPtr(-4));
             var asm=Assembly.LoadFrom(args[0]);
-            PanelSettingsTests.PrivateRegistry(args[1],()=>Test(asm,args[2],args.Length>3?args[3]:null));
+            PanelSettingsTests.PrivateRegistry(args[1],()=>{
+                if(args.Length>3&&args[3]=="--contrast")TestContrast(asm,args.Length>4?args[4]:null);
+                else Test(asm,args[2],args.Length>3?args[3]:null);
+            });
             return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
