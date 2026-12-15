@@ -3,11 +3,11 @@ AppId=LumaDock
 Uninstallable=not PortableUpdate
 AppName=Chino Docker design
 SetupIconFile=Chino Docker design.ico
-AppVerName=Chino Docker design v2.3.5
-AppVersion=2.3.5
-VersionInfoVersion=2.3.5.0
-VersionInfoProductTextVersion=2.3.5
-UninstallDisplayName=Chino Docker design v2.3.5
+AppVerName=Chino Docker design v2.3.6
+AppVersion=2.3.6
+VersionInfoVersion=2.3.6.0
+VersionInfoProductTextVersion=2.3.6
+UninstallDisplayName=Chino Docker design v2.3.6
 DefaultDirName={autopf}\Chino Docker design
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -64,6 +64,7 @@ Source: "..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "tour\tour*.png"; Flags: dontcopy
 Source: "..\outputs\Chino Docker design 使用说明.html"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\outputs\Chino Docker design 功能导览.html"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\多屏使用说明.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
 Type: files; Name: "{autoprograms}\Luma Dock.lnk"; Check: not PortableUpdate
@@ -86,9 +87,9 @@ Filename: "{app}\Chino Docker design.exe"; Parameters: "--from-setup"; Flags: no
 
 [UninstallRun]
 Filename: "{app}\Chino Docker design.exe"; Parameters: "--remove-startup"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "ChinoDockStartupCleanup"
-Filename: "{app}\ChinoShortcutStyle.exe"; Parameters: "restore"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode and NeedsMachineRepair
-Filename: "{app}\ChinoShortcutStyle.exe"; Parameters: "migrate"; Flags: waituntilterminated
-Filename: "{app}\ChinoShortcutStyle.exe"; Parameters: "refresh"; Flags: waituntilterminated
+Filename: "{app}\ChinoShortcutStyle.exe"; Parameters: "restore"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode and NeedsMachineRepair; RunOnceId: "ChinoShortcutRestore"
+Filename: "{app}\ChinoShortcutStyle.exe"; Parameters: "migrate"; Flags: waituntilterminated; RunOnceId: "ChinoShortcutMigrate"
+Filename: "{app}\ChinoShortcutStyle.exe"; Parameters: "refresh"; Flags: waituntilterminated; RunOnceId: "ChinoShortcutRefresh"
 
 [Code]
 function PortableUpdate(): Boolean;

@@ -92,7 +92,19 @@ internal sealed partial class Island : Window {
         var brush=new SolidColorBrush(WallpaperTint.Mix(tint,Colors.White,.6,255));brush.Freeze();
         foreach(Border bar in wave.Children)bar.Background=brush;
     }
-    void Position(){var area=SystemParameters.WorkArea;Left=area.Left+(area.Width-Width)/2+Offset(area.Width);if(Owner==null||Owner.Top>=0)Top=(Owner==null?0:Owner.Top)+3;}
+    double islandFit=1;
+    double PanelHeight(double h){return Math.Ceiling(Math.Max(44,h+12)*islandFit);}
+    void Position(){
+        var area=SystemParameters.WorkArea;
+        double fit=ShelfLayout.IslandScale(area.Width,area.Height);
+        if(Math.Abs(islandFit-fit)>.00001){
+            islandFit=fit;
+            Width=Math.Min(area.Width,440*fit);Height=PanelHeight(desiredHeight);
+            layout.LayoutTransform=fit<1?new ScaleTransform(fit,fit):Transform.Identity;
+        }
+        Left=area.Left+(area.Width-Width)/2+Offset(area.Width);
+        if(Owner==null||Owner.Top>=0)Top=(Owner==null?0:Owner.Top)+3;
+    }
     internal void UpdateStatus(){
         var now=DateTime.Now;clock.Text=now.ToString("M月d日  HH:mm",CultureInfo.InvariantCulture);
         Part<TextBlock>("Date").Text=now.ToString("M月d日 dddd  HH:mm",CultureInfo.GetCultureInfo("zh-CN"));

@@ -84,12 +84,14 @@ internal sealed class InfLinkSetup : Window {
     }
     InfLinkSetup(){
         Title="网易云音乐联动  ·  Chino";
-        Width=500;SizeToContent=SizeToContent.Height;MaxHeight=Math.Max(300,SystemParameters.WorkArea.Height-28);
-        MaxWidth=Math.Max(340,SystemParameters.WorkArea.Width-20);ResizeMode=ResizeMode.CanMinimize;
+        Width=Math.Min(500,Math.Max(1,SystemParameters.WorkArea.Width-8));
+        SizeToContent=SizeToContent.Height;MaxHeight=Math.Max(1,SystemParameters.WorkArea.Height-8);
+        ResizeMode=ResizeMode.CanMinimize;
         FontFamily=new FontFamily("Microsoft YaHei UI, Segoe UI");Background=Ink("#10141D");
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         GlassScroll.Apply(Resources,false);
         Content=new ScrollViewer{Content=main,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        ShelfLayout.FitDialog(this,(FrameworkElement)Content,new Size(500,MaxHeight),true);
         main.Children.Add(Line("CHINO    /    音乐联动",12,blue,true));
         var title=Line("网易云音乐实时进度",23,Brushes.White,true);
         title.Margin=new Thickness(0,5,0,10);main.Children.Add(title);

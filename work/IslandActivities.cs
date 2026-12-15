@@ -120,7 +120,7 @@ internal sealed partial class Island {
         panel=new Border{Width=368,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,10,0,0)};
         layout.Children.Add(panel);
         detail.PreviewMouseWheel+=Wheel;card.PreviewMouseWheel+=Wheel;shortcuts.PreviewMouseWheel+=Wheel;
-        settle.Tick+=(s,e)=>{settle.Stop();Height=Math.Max(44,desiredHeight+12);};
+        settle.Tick+=(s,e)=>{settle.Stop();Height=PanelHeight(desiredHeight);};
         if(live){
             signals=new IslandSignals(Publish,Withdraw,prefs.Enabled);
             feeds=new IslandFeeds(Publish,Withdraw,prefs.Enabled);
@@ -312,8 +312,8 @@ internal sealed partial class Island {
         if(w==desiredWidth&&h==desiredHeight)return;
         desiredWidth=w;desiredHeight=h;
         settle.Stop();
-        if(Height>h+12&&DockSettings.AnimationsEnabled)settle.Start();
-        else Height=Math.Max(44,h+12);
+        if(Height>PanelHeight(h)&&DockSettings.AnimationsEnabled)settle.Start();
+        else Height=PanelHeight(h);
         shell.CornerRadius=new CornerRadius(h<40?15:26);
         shell.AnimateAtDisplayRate(WidthProperty,Motion(shell.Width,w));
         shell.AnimateAtDisplayRate(HeightProperty,Motion(shell.Height,h));

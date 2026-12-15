@@ -102,7 +102,7 @@ internal sealed partial class Dock {
         var slots=Slots();bool changed=!original.SequenceEqual(slots);
         string error=null;
         if(commit&&changed){
-            try{SaveTileOrder(slots);}
+            try{Controller.SaveTileOrder(slots);}
             catch(IOException ex){error=ex.Message;}catch(UnauthorizedAccessException ex){error=ex.Message;}
         }
         if(changed&&(!commit||error!=null))ArrangeSlots(original);

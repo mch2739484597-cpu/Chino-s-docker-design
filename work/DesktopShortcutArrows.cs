@@ -159,7 +159,7 @@ internal sealed class DesktopShortcutArrows : IDisposable {
     sealed class Corner:Forms.NativeWindow,IDisposable{
         internal Rectangle Bounds;
         internal readonly int IconSize;
-        internal readonly Point ImageOffset;
+        internal readonly Point? ImageOffset;
         internal IntPtr Mask;
         IntPtr patchBitmap;
         SolidCorner solid;
@@ -178,9 +178,8 @@ internal sealed class DesktopShortcutArrows : IDisposable {
                 else{
                     byte[] icon=ReadIcon(dc,bitmap,size);
                     Point actual;
-                    if(!frame.Locate(icon,size,badge,expected,radius,out actual))
-                        throw new InvalidOperationException("等待桌面绘制快捷方式图标。");
-                    ImageOffset=new Point(actual.X-expected.X,actual.Y-expected.Y);
+                    if(frame.Locate(icon,size,badge,expected,radius,out actual))
+                        ImageOffset=new Point(actual.X-expected.X,actual.Y-expected.Y);
                     patchBitmap=CropBadge(dc,icon,size,badge,out pixels);
                 }
                 Mask=SolidRegion(pixels,badge);
@@ -218,7 +217,7 @@ internal sealed class DesktopShortcutArrows : IDisposable {
     [DllImport("user32.dll")]static extern bool UnhookWinEvent(IntPtr hook);
     IntPtr eventHook;
     int observedProcess;
-    volatile bool dirty;
+    volatile bool dirty,recalibrate;
     ShellEvent observer;
     void Observe(IntPtr h){
         int shellPid;Desktop.GetWindowThreadProcessId(h,out shellPid);
@@ -287,6 +286,7 @@ internal sealed class DesktopShortcutArrows : IDisposable {
         if(pending!=null)pending.TrySetResult(false);
     }
     internal void LayoutChanged(){dirty=true;}
+    internal void DisplayChanged(){recalibrate=true;dirty=true;}
     internal void Pointer(int x,int y){
         if(!HasHoles)return;
         lock(gate){
@@ -346,7 +346,15 @@ internal sealed class DesktopShortcutArrows : IDisposable {
             }
         }finally{Clear();var pause=tabletPause;if(pause!=null)pause.TrySetResult(true);}
     }
-    static readonly bool classicDesktop=Environment.OSVersion.Version.Major==10&&Environment.OSVersion.Version.Build<22000;
+    // The shell's item position is not the bitmap's top left. The inset can
+    // change on the same OS when an external display becomes primary. Compare
+    // each real painting first, then use agreeing neighbours for icons with a
+    // different thumbnail or too few opaque pixels to match independently.
+    static Point? CommonOffset(IEnumerable<Point?> samples){
+        var groups=samples.Where(p=>p.HasValue).GroupBy(p=>p.Value).OrderByDescending(g=>g.Count()).Take(2).ToArray();
+        return groups.Length!=0&&groups[0].Count()>=2&&(groups.Length==1||groups[0].Count()>groups[1].Count())?
+            (Point?)groups[0].Key:null;
+    }
     static int DesktopIconSize(){
         object shell=null,windows=null,desktop=null,view=null;
         try{
@@ -363,6 +371,9 @@ internal sealed class DesktopShortcutArrows : IDisposable {
         }finally{if(cut!=IntPtr.Zero)DeleteObject(cut);if(solid!=IntPtr.Zero)DeleteObject(solid);}
     }
     void Refresh(){
+        // The same desktop list and extent can survive a DPI/primary swap.
+        // Discard its old measurements on the STA before sampling new pixels.
+        if(recalibrate){recalibrate=false;Clear();}
         var h=DesktopIcons.List();
         if(h!=list||!Desktop.IsWindowVisible(h)){Clear();if(h==IntPtr.Zero||!Desktop.IsWindowVisible(h))return;}
         if(!ClearStaleOwner(h))return;
@@ -382,32 +393,49 @@ internal sealed class DesktopShortcutArrows : IDisposable {
         });
         if(hr<0){Clear();return;}
         var parent=GetParent(h);bool changed=false;
+        Desktop.Rect client;if(!GetClientRect(h,out client))return;
+        var screen=Point.Empty;if(!ClientToScreen(h,ref screen))return;
+        var extent=new Size(client.Right,client.Bottom);
+        if(baseRegion!=IntPtr.Zero&&(screenOrigin!=screen||lastExtent!=extent||lastDpi!=dpi||lastSize!=size)){
+            Clear();dirty=true;return;
+        }
         foreach(var key in corners.Keys.ToArray())if(!items.ContainsKey(key)||corners[key].IconSize!=size||!corners[key].Valid){
             corners[key].Dispose();corners.Remove(key);changed=true;
         }
-        DesktopIconFrame frame=null;
-        Desktop.Rect client;if(!GetClientRect(h,out client))return;
-        if(classicDesktop&&items.Keys.Any(key=>!corners.ContainsKey(key)))
-            try{frame=DesktopIconFrame.Capture(h,client.Right,client.Bottom);}
-            catch(ExternalException){frame=null;}
-        int radius=(int)Math.Ceiling(6*dpi);
-        foreach(var entry in items){
-            var expected=entry.Value;expected.Y+=top;
-            Corner c;if(!corners.TryGetValue(entry.Key,out c)){
-                if(classicDesktop&&frame==null)continue;
-                try{c=new Corner(h,parent,entry.Key,size,badge,expected,frame,radius);}catch(COMException){continue;}catch(InvalidOperationException){continue;}
-                corners.Add(entry.Key,c);changed=true;
+        int radius=(int)Math.Ceiling(8*dpi);
+        // Capture only the list, once per group of new shortcuts. Keep client
+        // coordinates for both negative virtual origins and asymmetric layouts.
+        var groups=items.GroupBy(e=>Forms.Screen.FromPoint(new Point(e.Value.X+screen.X,e.Value.Y+screen.Y)).Bounds);
+        foreach(var group in groups){
+            var added=group.Where(entry=>!corners.ContainsKey(entry.Key)).ToArray();
+            if(added.Length!=0){
+                DesktopIconFrame frame=null;
+                var bounds=Rectangle.FromLTRB(added.Min(e=>e.Value.X)-radius,added.Min(e=>e.Value.Y)+top-radius,
+                    added.Max(e=>e.Value.X)+size+radius,added.Max(e=>e.Value.Y)+top+size+radius);
+                bounds.Intersect(new Rectangle(Point.Empty,extent));
+                try{frame=DesktopIconFrame.CaptureArea(h,bounds);}catch(ExternalException){}
+                foreach(var entry in added){
+                    var expected=entry.Value;expected.Y+=top;
+                    try{corners.Add(entry.Key,new Corner(h,parent,entry.Key,size,badge,expected,frame,radius));}
+                    catch(COMException){continue;}catch(InvalidOperationException){continue;}
+                    changed=true;
+                }
             }
-            var point=expected;var offset=c.ImageOffset;point.Offset(offset.X,offset.Y+size-badge);
-            var rect=new Rectangle(point,new Size(badge,badge));
-            if(rect!=c.Bounds)changed=true;
-            if(!c.Place(h,parent,rect)){c.Dispose();corners.Remove(entry.Key);changed=true;}
+            var valid=group.Where(entry=>corners.ContainsKey(entry.Key)).ToArray();
+            var shared=CommonOffset(valid.Select(e=>corners[e.Key].ImageOffset));
+            foreach(var entry in valid){
+                var c=corners[entry.Key];
+                var offset=c.ImageOffset??shared;
+                if(!offset.HasValue){c.Dispose();corners.Remove(entry.Key);changed=true;continue;}
+                var point=entry.Value;point.Offset(offset.Value.X,top+offset.Value.Y+size-badge);
+                var rect=new Rectangle(point,new Size(badge,badge));
+                if(rect!=c.Bounds)changed=true;
+                if(!c.Place(h,parent,rect)){c.Dispose();corners.Remove(entry.Key);changed=true;}
+            }
         }
         if(corners.Count==0){Clear();return;}
-        var screen=Point.Empty;ClientToScreen(h,ref screen);
-        var extent=new Size(client.Right,client.Bottom);
         if(!changed&&screenOrigin==screen&&lastExtent==extent&&baseRegion!=IntPtr.Zero)return;
-        lastExtent=extent;
+        lastExtent=extent;lastDpi=dpi;lastSize=size;
         lock(gate){
             var rg=CreateRectRgn(0,0,extent.Width,extent.Height);
             // Explorer's overlay can extend beyond the icon bitmap after DPI
@@ -427,5 +455,7 @@ internal sealed class DesktopShortcutArrows : IDisposable {
         }
     }
     Size lastExtent;
+    double lastDpi;
+    int lastSize;
     public void Dispose(){enabled=false;finished=true;if(worker!=null)worker.Join(550);}
 }

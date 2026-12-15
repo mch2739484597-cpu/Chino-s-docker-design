@@ -15,9 +15,9 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyVersion("2.3.5.0")]
-[assembly:System.Reflection.AssemblyFileVersion("2.3.5.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.3.5")]
+[assembly:System.Reflection.AssemblyVersion("2.3.6.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.3.6.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.3.6")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -93,6 +93,7 @@ internal sealed partial class Dock : Window {
         public string FixedId,OrderKey;
         public string GroupKey;
         public DockPreview.Item[] Members=DockPreview.NoItems;
+        public Entry Copy(){return (Entry)MemberwiseClone();}
         public Entry(string title,string glyph,string upper,string lower,Action open) {
             Title=title; Glyph=glyph; Upper=upper; Lower=lower; Open=open;
         }
@@ -125,7 +126,7 @@ internal sealed partial class Dock : Window {
     ContextMenu activeDockMenu;
     bool changingTaskbarPin;
     string pendingPinNotice;
-    bool menuOpen {get{return activeDockMenu!=null&&activeDockMenu.IsOpen;}}
+    bool menuOpen {get{return Controller.activeDockMenu!=null&&Controller.activeDockMenu.IsOpen;}}
     double unit=44;
     readonly bool preview;
     DesktopIcons desktopIcons;
@@ -178,7 +179,7 @@ internal sealed partial class Dock : Window {
         desktopIcons.LaunchInterrupted=()=>{if(opening==stage){selection++;EndLaunch(stage);}};
         System.Drawing.Rectangle prior;
         lastPinBounds.TryGetValue(stage.Key??"",out prior);
-        stage.CoverLaunch(expected,prior,new WindowInteropHelper(this).Handle);
+        stage.CoverLaunch(expected,prior,new WindowInteropHelper(ShelfAt(stage.Origin)).Handle);
     }
     static readonly string taskManagerPath=System.IO.Path.Combine(Environment.SystemDirectory,"Taskmgr.exe");
     static readonly Lazy<string> taskManagerId=new Lazy<string>(()=>TaskbarList.Identify(IntPtr.Zero,taskManagerPath,null).Id);
@@ -436,10 +437,7 @@ internal sealed partial class Dock : Window {
         finally{EndLaunch(stage);if(taskManager)startingTaskManager=false;}
     }
     [DllImport("user32.dll",EntryPoint="GetShellWindow")] static extern IntPtr DesktopShell();
-    public Dock(bool preview) {
-        volumeKeys=new AudioStatus.VolumeFeed(ShowHardwareVolume,true);
-        Closed+=(s,e)=>volumeKeys.Dispose();
-        this.preview=preview;features=preview?DockFeature.All:DockSettings.Read();
+    void BuildShelf() {
         Title="Chino Docker design"; WindowStyle=WindowStyle.None; AllowsTransparency=true; Background=null;
         ShowInTaskbar=false; ShowActivated=false; Topmost=true; ResizeMode=ResizeMode.NoResize;
         WindowStartupLocation=WindowStartupLocation.Manual; Height=130;
@@ -461,9 +459,22 @@ internal sealed partial class Dock : Window {
         PreviewMouseLeftButtonUp+=ReleaseTile;
         PreviewMouseMove+=MovePressedTile;
         LostMouseCapture+=(s,e)=>{if(e.OriginalSource==this&&Mouse.Captured!=this){FinishReorder(false);pressedTile=null;}};
-        if(!preview)LoadTileOrder();
         DragOver+=(s,e)=>{e.Effects=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Link:DragDropEffects.None;e.Handled=true;};
-        Drop+=(s,e)=>{var paths=e.Data.GetData(DataFormats.FileDrop) as string[];if(paths!=null) AddPins(paths);};
+        Drop+=(s,e)=>{var paths=e.Data.GetData(DataFormats.FileDrop) as string[];if(paths!=null) Controller.AddPins(paths);};
+        MouseMove+=(s,e)=>StartAnimation(); MouseLeave+=(s,e)=>StartAnimation();
+        SourceInitialized+=(s,e)=>{
+            IntPtr h=new WindowInteropHelper(this).Handle;
+            Desktop.SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x80|0x08000000);
+            HwndSource.FromHwnd(h).AddHook(ShellBars.NoActivateOnClick);
+            if(primaryHost==null&&!preview)HwndSource.FromHwnd(h).AddHook(DisplayChanged);
+        };
+    }
+    public Dock(bool preview) {
+        volumeKeys=new AudioStatus.VolumeFeed(ShowHardwareVolume,true);
+        Closed+=(s,e)=>volumeKeys.Dispose();
+        this.preview=preview;features=preview?DockFeature.All:DockSettings.Read();
+        BuildShelf();
+        if(!preview)LoadTileOrder();
         if(!preview && File.Exists(PinFile)){
             var saved=File.ReadAllLines(PinFile);
             pins.AddRange(saved.Where(ValidPath).Distinct(StringComparer.OrdinalIgnoreCase).Take(100));
@@ -471,9 +482,6 @@ internal sealed partial class Dock : Window {
         }
         SourceInitialized+=(s,e)=>{
             IntPtr h=new WindowInteropHelper(this).Handle;
-            new WindowInteropHelper(this).EnsureHandle();
-            Desktop.SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x80|0x08000000);
-            HwndSource.FromHwnd(h).AddHook(ShellBars.NoActivateOnClick);
             if(!preview){
                 var pointerOverlay=new PointerOverlayRefresh(HwndSource.FromHwnd(h));
                 Closed+=(sender,args)=>pointerOverlay.Dispose();
@@ -494,10 +502,11 @@ internal sealed partial class Dock : Window {
                 desktopIcons.PointerDown+=root=>{
                     if(menuOpen){int owner;Desktop.GetWindowThreadProcessId(root,out owner);
                         if(owner!=ownPid)activeDockMenu.IsOpen=false;}
-                    if(!hoverPreview.Owns(root)){hoverPreview.Dismiss();if(root!=h)selection++;}
+                    bool onShelf=SecondaryPress(root)||root==h;
+                    if(!hoverPreview.Owns(root)){hoverPreview.Dismiss();if(!onShelf)selection++;}
                     if(windowEvents!=null)windowEvents.OnPress(root);
                     if(status!=null)status.PointerDown(root);
-                    if(launcher!=null && (activeShelf==null||!activeShelf.InMenu(root)) && root!=new WindowInteropHelper(launcher).Handle && root!=h &&
+                    if(launcher!=null && (activeShelf==null||!activeShelf.InMenu(root)) && root!=new WindowInteropHelper(launcher).Handle && !onShelf &&
                         (status==null||root!=new WindowInteropHelper(status).Handle))Frost.Retract(launcher);
                 };
             }
@@ -515,7 +524,7 @@ internal sealed partial class Dock : Window {
         };
         edgeTimer.Tick+=(s,e)=>TrackEdge();
         refresh.Tick+=(s,e)=>{if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Refresh();UpdateDock();};
-        MouseMove+=(s,e)=>StartAnimation(); MouseLeave+=(s,e)=>StartAnimation();
+        Closing+=(s,e)=>CloseSecondaryShelves();
         Closing+=(s,e)=>{closing=true;shortcutArrows.Dispose();selection++;EndLaunch(opening);if(hoverPreview!=null)hoverPreview.Dismiss();if(overview!=null)overview.Close();if(banners!=null)banners.Dispose();if(windowEvents!=null)windowEvents.Dispose();if(volumeHud!=null)volumeHud.Close();edgeTimer.Stop();ReleaseIdleTaskbar();if(upperEdge!=null)upperEdge.Dispose();if(guardReady)ShellBars.SetTaskbarMode(false,false);if(recoveryIcon!=null)recoveryIcon.Dispose();if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Suspend();if(settingsWindow!=null)settingsWindow.Close();if(desktopIcons!=null){desktopIcons.Dispose();desktopIcons=null;}if(island!=null)island.Close();if(status!=null)status.Close();};
         Closed+=(s,e)=>{nativeTaskbarHover.Dispose();refresh.Stop();StopAnimation();StopTaskbarFrames();};
     }
@@ -531,6 +540,8 @@ internal sealed partial class Dock : Window {
         DockSettings.FollowWindowsMotion=Enabled(DockFeature.FollowWindowsMotion);
         if(status!=null&&((prior^next)&DockFeature.FollowWindowsMotion)!=0)status.RefreshBottomMotion();
         bool dock=Enabled(DockFeature.Dock),motion=Enabled(DockFeature.Motion),top=Enabled(DockFeature.Bar);
+        if(!dock||Enabled(DockFeature.PrimaryOnly))CloseSecondaryShelves();
+        else foreach(var other in secondaryShelves.Values){other.features=features;other.signature=null;}
         if(!dock||!Enabled(DockFeature.ShowNativeTaskbar))nativeTaskbarHover.Dispose();
         if(desktopIcons!=null){desktopIcons.DockEnabled=dock;desktopIcons.EffectsEnabled=motion;desktopIcons.BarEnabled=top;}
         if(!motion||!dock)EndLaunch(opening);
@@ -826,7 +837,7 @@ internal sealed partial class Dock : Window {
         if(Desktop.IsWindowVisible(h)&&!Desktop.IsIconic(h)&&Desktop.GetForegroundWindow()==h&&!IsCovered(h)){
             windowEvents.PrepareActivation(h);activate();return;
         }
-        windowEvents.SwitchVisible(h,origin??MinimizeTarget(h,false),new WindowInteropHelper(this).Handle,
+        windowEvents.SwitchVisible(h,origin??MinimizeTarget(h,false),new WindowInteropHelper(ShelfForWindow(h)).Handle,
             ()=>request==selection&&!closing,activate);
     }
     static bool IsCovered(IntPtr h){
@@ -922,7 +933,9 @@ internal sealed partial class Dock : Window {
         var work=screen.WorkingArea;return (r.Left<=work.Left+2 && r.Top<=work.Top+2 && r.Right>=work.Right-2 && r.Bottom>=work.Bottom-2)||DesktopIcons.Fullscreen(h);
     }
     System.Drawing.Point MinimizeTarget(IntPtr h,bool reveal){
-        if(!Enabled(DockFeature.Dock)){
+        var host=ShelfForWindow(h);
+        if(host!=this)return host.MinimizeTarget(h,reveal);
+        if(!Enabled(DockFeature.Dock)||primaryHost==null&&h!=IntPtr.Zero&&!System.Windows.Forms.Screen.FromHandle(h).Primary){
             var area=System.Windows.Forms.Screen.FromHandle(h).WorkingArea;
             return new System.Drawing.Point(area.Left+area.Width/2,area.Bottom-2);
         }
@@ -930,7 +943,7 @@ internal sealed partial class Dock : Window {
         if(windowTiles.TryGetValue(h,out slot)&&slot.IsLoaded)x=slot.TranslatePoint(new Point(slot.ActualWidth/2,0),this).X;
         else if(tiles.Count>0)x=tiles[tiles.Count-1].TranslatePoint(new Point(unit/2,0),this).X;
         var point=PointToScreen(new Point(x,Height-22));
-        if(reveal){keepDockUntil=DateTime.UtcNow.AddMilliseconds(650);TrackEdge();}
+        if(reveal){keepDockUntil=DateTime.UtcNow.AddMilliseconds(650);Controller.TrackEdge();}
         return new System.Drawing.Point((int)point.X,(int)point.Y);
     }
     void ShowOverview(int direction){
@@ -1069,7 +1082,7 @@ internal sealed partial class Dock : Window {
         var foreground=Desktop.GetForegroundWindow();
         if(!preview){
             DesktopIcons.RefreshGameState(foreground);FullscreenSession.Observe(foreground);
-            if(BlockFullscreenGame(foreground)){ReleaseIdleTaskbar();return;}
+            if(BlockFullscreenGame(foreground)){ReleaseIdleTaskbar();SuspendSecondaryShelves();return;}
         }
         if(windowEvents!=null)windowEvents.CheckProtectedWindow();
         if(upperEdge!=null)upperEdge.Align();
@@ -1079,6 +1092,11 @@ internal sealed partial class Dock : Window {
         if(status!=null&&status.TabletActive)status.UpdateHomeEdge((large||IsTabletApp(foreground))&&(dockHidden||!Enabled(DockFeature.Dock)));
         var mouse=System.Windows.Forms.Cursor.Position;
         var screen=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+        if(lastLayout!=null&&lastLayout.Length>1){
+            var physical=DisplaySpace.Pointer(mouse);
+            foreach(var other in secondaryShelves.Values)other.TrackSecondary(physical,foreground);
+            if(display!=null&&!display.Physical.Contains(physical))mouse=new System.Drawing.Point(screen.Left-1,screen.Top-1);
+        }
         // A borderless client may draw its caption inside the appbar reservation.
         bool coversTop=large && overview==null && WindowFrame.DisplayBounds(lastApplication).Top <
             screen.Top+34*VisualTreeHelper.GetDpi(this).DpiScaleY-2;
@@ -1118,6 +1136,7 @@ internal sealed partial class Dock : Window {
         bool reveal=bottom&&(fullscreen==IntPtr.Zero||!enteringFullscreen&&(!atBottomEdge||!dockHidden));
         atBottomEdge=bottom;
         if(reveal){
+            ShellBars.CheckEdgeMask();
             keepDockUntil=DateTime.UtcNow.AddMilliseconds(420);
             // Another topmost app may have moved ahead of an already visible Dock.
             // Reassert its position only on an explicit reach into the bottom shelf.
@@ -1199,6 +1218,7 @@ internal sealed partial class Dock : Window {
                 ShellBars.SetTaskbarMode(replacesTaskbar,DockSettings.NativeTaskbarAutoHide(features));
             }else if(replacesTaskbar)ShellBars.Native(false);
         }
+        if(!preview)SyncDisplays();
         if(menuOpen)return;
         if((island!=null||Enabled(DockFeature.Dock)||status!=null) && tintTicks++%12==0 && opening==null){
             var color=await System.Threading.Tasks.Task.Run(()=>WallpaperTint.Sample());
@@ -1206,6 +1226,7 @@ internal sealed partial class Dock : Window {
             if(color.HasValue && color!=lastTint){
                 lastTint=color;var c=color.Value;PanelGlass.DockTint=c;
                 LiquidGlass.TintBody((LinearGradientBrush)shelf.Background,c);
+                foreach(var other in secondaryShelves.Values)LiquidGlass.TintBody((LinearGradientBrush)other.shelf.Background,c);
                 if(island!=null)island.Tint(c);
             }
         }
@@ -1214,7 +1235,7 @@ internal sealed partial class Dock : Window {
         if(status!=null)status.UpdateStatus();
         if(!Enabled(DockFeature.Dock)||opening!=null)return;
         var wins=await System.Threading.Tasks.Task.Run(()=>Windows(true));
-        if(closing||opening!=null||menuOpen||pressedTile!=null||Mouse.LeftButton==MouseButtonState.Pressed)return;
+        if(closing||!Enabled(DockFeature.Dock)||opening!=null||menuOpen||pressedTile!=null||Mouse.LeftButton==MouseButtonState.Pressed)return;
         foreach(var entry in hiddenMinimized.Values.ToArray()){
             int pid;
             if(Desktop.GetWindowThreadProcessId(entry.Handle,out pid)==0||pid!=entry.ProcessId||
@@ -1230,7 +1251,8 @@ internal sealed partial class Dock : Window {
             new Entry("默认浏览器","\uE774","#65CFFF","#087FBA",()=>Launch("https://www.bing.com/"))
         };
         var area=SystemParameters.WorkArea;
-        int capacity=DockCapacity(area.Width);
+        int capacity=DockCapacity(area.Width),inventory=capacity;
+        foreach(var other in secondaryShelves.Values)inventory=Math.Max(inventory,DockCapacity(other.SecondaryArea().Width));
         var system=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         var explorer=entries[1];explorer.Builtin="explorer";explorer.LaunchPath="explorer.exe";
         var browser=entries[3];browser.Builtin="browser";browser.LaunchPath="https://www.bing.com/";
@@ -1239,7 +1261,7 @@ internal sealed partial class Dock : Window {
         if(!hiddenDefaults.Contains(browser.Builtin))BindWindow(browser,wins,BrowserExecutable());
         if(!hiddenDefaults.Contains(settings.Builtin))BindWindow(settings,wins,System.IO.Path.Combine(system,@"ImmersiveControlPanel\SystemSettings.exe"),SettingsId);
         entries.RemoveAll(entry=>entry.Builtin!=null&&hiddenDefaults.Contains(entry.Builtin));
-        foreach(var p in pins.Take(Math.Max(1,capacity-6))) {
+        foreach(var p in pins.Take(Math.Max(1,inventory-6))) {
             string target=p,exe=PinExecutable(p),id=TaskbarList.ShellId(p);
             Entry remembered,win=null;
             if(launchedPins.TryGetValue(p,out remembered)){
@@ -1258,32 +1280,35 @@ internal sealed partial class Dock : Window {
         // tiles in a stable order while a window is minimized or restored.
         var visibleWindows=wins.OrderBy(w=>{
             return w.Members.Select(m=>recentApplications.IndexOf(m.Handle)).Where(i=>i>=0).DefaultIfEmpty(Int32.MaxValue).Min();
-        }).Take(Math.Max(0,capacity-entries.Count-3));
+        }).Take(Math.Max(0,inventory-entries.Count-3));
         entries.AddRange(visibleWindows.OrderBy(w=>w.Members[0].Handle.ToInt64()));
         if(!hiddenDefaults.Contains(settings.Builtin))entries.Add(settings);
         entries.Add(new Entry("回收站","\uE74D","#ABC9DE","#638098",()=>Launch("explorer.exe","shell:RecycleBinFolder")));
         entries.Add(new Entry("Dock 菜单","\uE712","#536178","#303A4C",()=>{ContextMenu.PlacementTarget=row;ContextMenu.IsOpen=true;}));
         ApplyTileOrder(entries);
-        double statusWidth=dockStatusVisible&&status!=null?status.MeasureDockStatus(Math.Min(560,Math.Max(160,area.Width*.39))):0;
+        foreach(var other in secondaryShelves.Values)other.UpdateSecondary(entries);
+        RenderEntries(entries,area,capacity);
+        }finally{refreshing=false;}
+    }
+    void RenderEntries(List<Entry> entries,Rect area,int capacity){
+        double statusWidth=dockStatusVisible&&status!=null?status.MeasureDockStatus(Math.Min(560,Math.Max(72,Math.Min(area.Width-190,Math.Max(160,area.Width*.39))))):0;
         double statusSpace=dockStatusVisible?statusWidth+statusDivider.Width+statusDivider.Margin.Left+statusDivider.Margin.Right:0;
         double appsWidth=area.Width-statusSpace;
         string geometry=area.ToString()+"|"+statusSpace;
         string key=String.Join("|",entries.Select(v=>Identity(v)+"~"+v.Title+"~"+v.Handle+"~"+String.Join(";",v.Members.Select(m=>m.Handle+":"+m.ProcessId+":"+m.Title))))+"|"+geometry;
         if(key==signature)return;
-        foreach(var pin in entries){
-            if(pin.LaunchPath==null||pin.Handle==IntPtr.Zero||!Desktop.IsWindowVisible(pin.Handle))continue;
+        if(primaryHost==null)foreach(var pin in entries){
+            if(pin.LaunchPath==null||pin.Handle==IntPtr.Zero||!Desktop.IsWindowVisible(pin.Handle)||Desktop.IsIconic(pin.Handle))continue;
             var bounds=WindowFrame.DisplayBounds(pin.Handle);
             if(bounds.Width>0&&bounds.Height>0)lastPinBounds[pin.LaunchPath]=bounds;
         }
         // An app closing or acquiring a new HWND changes its running dot. Keep
         // the control under the pointer alive when the same icons occupy the row.
         overflowEntries.Clear();
-        if(dockStatusVisible){
-            int limit=Math.Max(2,(int)((appsWidth-90)/44));
-            if(entries.Count>limit){
-                overflowEntries.AddRange(entries.Where(v=>v.Title!="Dock 菜单").Skip(limit-1));
-                entries.RemoveAll(overflowEntries.Contains);
-            }
+        int limit=ShelfLayout.VisibleCount(appsWidth,capacity,dockStatusVisible);
+        if(entries.Count>limit){
+            overflowEntries.AddRange(entries.Where(v=>v.Title!="Dock 菜单").Skip(limit-1));
+            entries.RemoveAll(overflowEntries.Contains);
         }
         string layout=geometry+"|"+String.Join("|",entries.Select(v=>Identity(v)+"~"+v.Path));
         if(signature!=null&&tileLayout==layout&&tiles.Count==entries.Count){
@@ -1336,11 +1361,11 @@ internal sealed partial class Dock : Window {
             }
         }
         StartAnimation();
-        ContextMenu=DockMenu();
-        }finally{refreshing=false;}
+        ContextMenu=Controller.DockMenu(this);
     }
     ImageSource IconFor(string path){return IconFor(path,false);}
     ImageSource IconFor(string path,bool shortcutBadge) {
+        if(primaryHost!=null)return primaryHost.IconFor(path,shortcutBadge);
         if(String.IsNullOrEmpty(path))return null;
         string key=shortcutBadge?"link-overlay|"+path:path;
         ImageSource image;lock(icons){if(icons.TryGetValue(key,out image))return image;}
@@ -1399,7 +1424,7 @@ internal sealed partial class Dock : Window {
             Background=new LinearGradientBrush(Brush(item.Upper).Color,Brush(item.Lower).Color,90),RenderTransformOrigin=new Point(.5,1),RenderTransform=new ScaleTransform(1,1)};
         bool shortcut=item.Pinned&&item.Path!=null&&(item.Path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)||item.Path.EndsWith(".url",StringComparison.OrdinalIgnoreCase));
         var img=IconFor(item.Path,shortcut&&!Enabled(DockFeature.HideShortcutArrows));
-        bool startButton=item.Open==OpenStart;
+        bool startButton=item.Open==Controller.OpenStart;
         if(startButton){
             var mark=new System.Windows.Controls.Primitives.UniformGrid{Rows=2,Columns=2,Margin=new Thickness(9)};
             for(int i=0;i<4;i++)mark.Children.Add(new Border{Background=Brushes.White,Margin=new Thickness(1),CornerRadius=new CornerRadius(.6)});
@@ -1447,12 +1472,12 @@ internal sealed partial class Dock : Window {
             pressedTile=stack;pressedAt=System.Windows.Forms.Cursor.Position;pressedOrigin=TileCenter(tile);
             pressInDock=e.GetPosition(this);gripX=e.GetPosition(stack).X;
             pressedApp=Desktop.GetForegroundWindow();
-            if(pressedApp==new WindowInteropHelper(this).Handle)pressedApp=lastApplication;
+            if(pressedApp==new WindowInteropHelper(this).Handle)pressedApp=Controller.lastApplication;
             Mouse.Capture(this,CaptureMode.SubTree);
             pulseId=(string)stack.Tag;pressClock.Restart();StartAnimation();e.Handled=true;
             keepDockUntil=DateTime.UtcNow.AddMilliseconds(500);
-            if(dockHidden)TrackEdge();
-            if(IsLive(item) && windowEvents!=null && !Desktop.IsIconic(item.Handle))windowEvents.Remember(item.Handle,true);
+            if(dockHidden)Controller.TrackEdge();
+            if(Controller.IsLive(item) && Controller.windowEvents!=null && !Desktop.IsIconic(item.Handle))Controller.windowEvents.Remember(item.Handle,true);
         };
         if(item.Handle!=IntPtr.Zero||item.Pinned||item.Builtin!=null){
             var menu=GlassMenu.Create();
@@ -1462,9 +1487,9 @@ internal sealed partial class Dock : Window {
             stack.ContextMenuOpening+=(s,e)=>{
                 Desktop.SetForegroundWindow(new WindowInteropHelper(this).Handle);
                 if(hoverPreview!=null)hoverPreview.Dismiss();
-                FillAppMenu(menu,item);
+                Controller.FillAppMenu(menu,item);
             };
-            TrackMenu(menu);
+            Controller.TrackMenu(menu);
             menu.Closed+=(s,e)=>menu.Dispatcher.BeginInvoke(new Action(()=>{if(!menu.IsOpen)menu.Items.Clear();}));
         }else if(startButton){
             stack.ContextMenuOpening+=(s,e)=>{
@@ -1476,7 +1501,7 @@ internal sealed partial class Dock : Window {
             };
         }else if(item.Title!="Dock 菜单"){
             var menu=GlassMenu.Create();menu.Items.Add(Command(item.Title,item.Open));stack.ContextMenu=menu;
-            TrackMenu(menu);
+            Controller.TrackMenu(menu);
         }
         row.Children.Add(stack);tiles.Add(tile);
     }
@@ -1502,6 +1527,8 @@ internal sealed partial class Dock : Window {
         ActivateTile(slot,front,origin);
     }
     void ActivateTile(TileSlot slot,IntPtr front,System.Drawing.Point origin){
+        if(primaryHost!=null){primaryHost.ActivateTile(slot,front,origin);return;}
+        var host=Window.GetWindow(slot) as Dock??this;
         var item=slot.Item;
         if(status!=null)status.Dismiss();
         if(item.Title!="启动台"&&!item.Title.StartsWith("开始 ·"))CloseLauncher();
@@ -1512,8 +1539,12 @@ internal sealed partial class Dock : Window {
             if(Same(opening.Key,item.LaunchPath))return;
             selection++;EndLaunch(opening);
         }
-        if(item.Members.Length>1 && hoverPreview!=null){
-            hoverPreview.ShowGroup(slot,item.Members,slot.PreviewIcon);return;
+        if(host!=this){
+            if(item.Title=="Dock 菜单"){host.ContextMenu.PlacementTarget=slot;host.ContextMenu.IsOpen=true;return;}
+            if(item.Open==OpenStart||item.Open==OpenLauncher){OpenAppMenuAt(item.Open==OpenStart,host);return;}
+        }
+        if(item.Members.Length>1 && host.hoverPreview!=null){
+            host.hoverPreview.ShowGroup(slot,item.Members,slot.PreviewIcon);return;
         }
         bool live=IsLive(item);
         if(live&&front==item.Handle&&Desktop.IsWindowEnabled(item.Handle)&&!Desktop.IsIconic(item.Handle)&&!IsCovered(item.Handle)){
@@ -1527,7 +1558,7 @@ internal sealed partial class Dock : Window {
             else Launch(item.LaunchPath??item.Path,"",origin);
         }
         else if(item.LaunchPath!=null&&!live)Launch(item.LaunchPath,"",origin);
-        else if(live&&(item.LaunchPath!=null||!Desktop.IsWindowVisible(item.Handle)))FocusWindow(item.Handle,origin);
+        else if(live&&(host!=this||item.LaunchPath!=null||!Desktop.IsWindowVisible(item.Handle)))FocusWindow(item.Handle,origin);
         else if(live||item.Handle==IntPtr.Zero)item.Open();
     }
     void StartAnimation(){
@@ -1615,17 +1646,19 @@ internal sealed partial class Dock : Window {
         OpenStart();
         if(launcher!=null&&launcher.IsHitTestVisible)ActivateWindow(new WindowInteropHelper(launcher).Handle);
     }
-    void OpenAppMenu(bool start) {
+    void OpenAppMenu(bool start) {OpenAppMenuAt(start,this);}
+    void OpenAppMenuAt(bool start,Dock host) {
         RunLog.Event("menu.toggle",start?"start":"applications");
         string title=start?"Chino Docker design 开始":"启动台";
-        if(launcher!=null){bool same=launcher.Title==title && launcher.IsHitTestVisible;
+        if(launcher!=null){bool same=launcher.Title==title && launcher.Owner==host && launcher.IsHitTestVisible;
             if(same){Frost.Retract(launcher);return;}CloseLauncher();}
         if(status!=null)status.Dismiss();
-        var area=SystemParameters.WorkArea;
+        var area=host.ShelfWorkArea();
+        var place=ShelfLayout.Launcher(area,host.Top+host.Height);
         var window=new Window {Title=title,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,
-            ShowInTaskbar=false,Topmost=true,ResizeMode=ResizeMode.NoResize,Width=Math.Min(710,area.Width-30),Height=Math.Min(510,area.Height-40)};
-        launcher=window;window.Owner=this;window.Left=area.Left+(area.Width-window.Width)/2;window.Top=Math.Max(area.Top+5,Math.Min(area.Bottom,Top+Height-70)-window.Height-8);
-        var frame=Frost.Frame(window,this,PanelGlass.DockTint,new Thickness(25),dockMaterial:true,
+            ShowInTaskbar=false,Topmost=true,ResizeMode=ResizeMode.NoResize,Width=place.Width,Height=place.Height};
+        launcher=window;window.Owner=host;window.Left=place.Left;window.Top=place.Top;
+        var frame=Frost.Frame(window,host,PanelGlass.DockTint,new Thickness(25),dockMaterial:true,
             appearance:PanelAppearance.Read(start?GlassPanel.StartMenu:GlassPanel.Applications));
         var layout=new DockPanel();frame.Child=layout;window.Content=frame;
         var head=new DockPanel{Margin=new Thickness(0,0,0,14)};
@@ -1640,7 +1673,7 @@ internal sealed partial class Dock : Window {
         searchBox.Children.Add(hint);search.TextChanged+=(s,e)=>hint.Visibility=search.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
         DockPanel.SetDock(searchBox,System.Windows.Controls.Dock.Top);layout.Children.Add(searchBox);
         var apps=new AppShelf(start,IconFor,appIconWorkers,app=>{
-            var origin=PinOrigin(start?"item/开始 · 搜索应用":"item/启动台");
+            var origin=host.PinOrigin(start?"item/开始 · 搜索应用":"item/启动台");
             window.Close();
             if(app.IsShell)Launch("explorer.exe",app.Target,origin,start);else Launch(app.Target,"",origin,start);
         },app=>AddPins(new[]{app.Target}),(app,command)=>RunCatalogCommand(window,app,command));
@@ -1654,7 +1687,7 @@ internal sealed partial class Dock : Window {
         search.TextChanged+=(s,e)=>apps.Filter(search.Text);
         search.KeyDown+=(s,e)=>{if(e.Key==Key.Enter && search.Text.Trim().Length!=0){e.Handled=true;apps.OpenFirst();}};
         window.KeyDown+=(s,e)=>{if(e.Key==Key.Escape){e.Handled=true;Frost.Retract(window);}};
-        window.Deactivated+=(s,e)=>{if(window.IsVisible && !apps.MenuOpen && !IsMouseOver && (status==null||!status.IsMouseOver))Frost.Retract(window);};
+        window.Deactivated+=(s,e)=>{if(window.IsVisible && !apps.MenuOpen && !host.IsMouseOver && (status==null||!status.IsMouseOver))Frost.Retract(window);};
         window.Closed+=(s,e)=>{CatalogChanged-=update;if(launcher==window)launcher=null;};
         if(catalog!=null)update(catalog);
         Frost.Reveal(window,frame,false);window.Show();window.Activate();search.Focus();WarmCatalog();
@@ -1804,18 +1837,21 @@ internal sealed partial class Dock : Window {
         };
         menu.Closed+=(s,e)=>{if(activeDockMenu==menu)activeDockMenu=null;};
     }
-    ContextMenu DockMenu() {
+    ContextMenu DockMenu(Dock source) {
         var m=GlassMenu.Create();
         TrackMenu(m);
         m.Items.Add(Command("设置",ShowSettings));
-        if(dockStatusVisible){
+        if(source.dockStatusVisible||source.overflowEntries.Count>0){
             var more=new MenuItem{Header="更多 Dock 项目"};
             m.Items.Add(more);
             m.Opened+=(s,e)=>{
                 more.Items.Clear();
-                more.Visibility=overflowEntries.Count>0?Visibility.Visible:Visibility.Collapsed;
-                foreach(var current in overflowEntries){
+                more.Visibility=source.overflowEntries.Count>0?Visibility.Visible:Visibility.Collapsed;
+                foreach(var current in source.overflowEntries){
                     var item=current;
+                    if(item.Open==OpenStart||item.Open==OpenLauncher){
+                        more.Items.Add(Command(item.Title,()=>OpenAppMenuAt(item.Open==OpenStart,source)));continue;
+                    }
                     if(item.Handle==IntPtr.Zero&&!item.Pinned&&item.Builtin==null){more.Items.Add(Command(item.Title,item.Open));continue;}
                     var entry=new MenuItem{Header=item.Title};
                     entry.Items.Add(new MenuItem());

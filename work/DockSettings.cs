@@ -6,7 +6,7 @@ using System.Windows.Media;
 using Microsoft.Win32;
 
 [Flags]
-internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, IslandNotifications=512, BottomBar=1024, ShowNativeTaskbar=2048, FollowNativeTaskbarSetting=4096, All=Dock|Motion|Island|Bar }
+internal enum DockFeature { Dock=1, Motion=2, Island=4, Bar=8, FollowWindowsMotion=16, AutoHideBar=32, MatchCaption=64, HideNotificationDetails=128, HideShortcutArrows=256, IslandNotifications=512, BottomBar=1024, ShowNativeTaskbar=2048, FollowNativeTaskbarSetting=4096, SecondaryAlways=8192, PrimaryOnly=16384, All=Dock|Motion|Island|Bar }
 
 internal sealed class DockSettings : Window {
     internal static bool FollowWindowsMotion;
@@ -35,13 +35,14 @@ internal sealed class DockSettings : Window {
     internal DockSettings(DockFeature value,Action<DockFeature> apply,DockStartup startup,Action quit){
         Title="Chino Docker design 设置";WindowStartupLocation=WindowStartupLocation.CenterScreen;
         Rect area=SystemParameters.WorkArea;
-        Width=Math.Min(460,area.Width);Height=Math.Min(548,Math.Max(220,area.Height-160));
+        Width=Math.Min(460,Math.Max(1,area.Width-8));Height=Math.Min(Math.Max(1,area.Height-8),Math.Min(548,Math.Max(220,area.Height-160)));
         ResizeMode=ResizeMode.NoResize;UseLayoutRounding=true;
         Background=Ink(244,246,251);Foreground=Ink(31,42,66);FontFamily=new FontFamily("Microsoft YaHei UI");
         using(var stream=typeof(DockSettings).Assembly.GetManifestResourceStream("DockSettingsStyles.xaml"))
             Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(stream));
         GlassScroll.Apply(Resources,true);
         var layout=new Grid{Background=Background};Content=layout;
+        ShelfLayout.FitDialog(this,layout,new Size(460,Height),true);
         layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         layout.RowDefinitions.Add(new RowDefinition());
         layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
@@ -58,6 +59,16 @@ internal sealed class DockSettings : Window {
         Section("桌面与窗口");
         const DockFeature coexist=DockFeature.Dock|DockFeature.ShowNativeTaskbar;
         CheckBox nativeAutoHide=null;
+        var secondary=Choices("副屏 Dock",new[]{"移到屏幕底部呼出","常驻显示","仅在主屏显示"});
+        secondary.SelectedIndex=(value&DockFeature.PrimaryOnly)!=0?2:(value&DockFeature.SecondaryAlways)!=0?1:0;
+        secondary.IsEnabled=(value&DockFeature.Dock)!=0;
+        secondary.SelectionChanged+=(s,e)=>{
+            if(secondary.SelectedIndex<0)return;
+            var next=value&~(DockFeature.SecondaryAlways|DockFeature.PrimaryOnly);
+            if(secondary.SelectedIndex==1)next|=DockFeature.SecondaryAlways;
+            if(secondary.SelectedIndex==2)next|=DockFeature.PrimaryOnly;
+            apply(next);value=next;
+        };
         foreach(var entry in new[]{
             Tuple.Create(DockFeature.Dock,"Dock 栏","固定应用、窗口预览和开始菜单。"),
             Tuple.Create(DockFeature.ShowNativeTaskbar,"保留 Windows 原生任务栏","系统任务栏展开时，Dock 显示在它上方。可单独关闭下方的「状态栏」。"),
@@ -72,7 +83,16 @@ internal sealed class DockSettings : Window {
             Row(entry.Item2,entry.Item3,(value&flag)!=0,on=>{
                 var next=on?value|flag:value&~flag;apply(next);value=next;
                 if(nativeAutoHide!=null)nativeAutoHide.IsEnabled=(value&coexist)==coexist;
+                secondary.IsEnabled=(value&DockFeature.Dock)!=0;
             });
+            if(flag==DockFeature.Dock){
+                var displayRow=new DockPanel{Margin=new Thickness(10,6,10,6)};
+                DockPanel.SetDock(secondary,System.Windows.Controls.Dock.Right);
+                displayRow.Children.Add(secondary);
+                displayRow.Children.Add(new TextBlock{Text="副屏 Dock",FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center,
+                    ToolTip="适用于所有扩展屏幕，主屏保持原来的显示方式。"});
+                rows.Children.Add(displayRow);
+            }
             if(flag==DockFeature.ShowNativeTaskbar){
                 nativeAutoHide=Row("共存时自动隐藏 Windows 任务栏","移开鼠标后由 Windows 收起任务栏，触底时展开。关闭此项或退出 Dock 后，沿用原有的 Windows 设置。",
                     (value&DockFeature.FollowNativeTaskbarSetting)==0,on=>{

@@ -27,6 +27,7 @@ internal sealed class LaunchTransition : IDisposable {
     [DllImport("user32.dll")]static extern int SetWindowRgn(IntPtr window,IntPtr region,bool redraw);
     static readonly int ownPid=Process.GetCurrentProcess().Id;
     readonly Point origin;
+    internal Point Origin{get{return origin;}}
     readonly Dispatcher ui=Dispatcher.CurrentDispatcher;
     readonly Func<IntPtr,bool> matches;
     readonly HashSet<IntPtr> previouslyVisible;
@@ -245,14 +246,14 @@ internal sealed class LaunchTransition : IDisposable {
         if(!MinimizeEffect.Ready)MinimizeEffect.Warm();
         var bounds=System.Windows.Forms.Screen.FromPoint(origin).Bounds;
         Rectangle? waitingArea=null;
-        var r=expected!=IntPtr.Zero?WindowFrame.DisplayBounds(expected):prior;
-        if(r.Width>0&&r.Height>0&&r.IntersectsWith(System.Windows.Forms.SystemInformation.VirtualScreen)){
+        var r=expected!=IntPtr.Zero&&!Desktop.IsIconic(expected)?WindowFrame.DisplayBounds(expected):prior;
+        if(r.Width>0&&r.Height>0){
+            // Do not build one bitmap from the clicked Dock through two or
+            // three intervening displays. Select the actual target monitor.
+            var dest=System.Windows.Forms.Screen.FromRectangle(r).Bounds;
+            if(r.IntersectsWith(dest))bounds=dest;
             r.Inflate(20,20);
-            // A restored client can maximize or move during its first layout.
-            // Capture the displays, not the hidden HWND's provisional size.
-            foreach(var display in System.Windows.Forms.Screen.AllScreens)
-                if(display.Bounds.IntersectsWith(r))bounds=Rectangle.Union(bounds,display.Bounds);
-            waitingArea=Rectangle.Intersect(bounds,r);
+            if(r.IntersectsWith(bounds))waitingArea=Rectangle.Intersect(bounds,r);
         }
         backdropBounds=backdropCoverage=bounds;
         dockWindow=dock;
@@ -260,6 +261,7 @@ internal sealed class LaunchTransition : IDisposable {
         catch(ExternalException){return;}
         // A missing or slow broker must never leave a frozen monitor on screen.
         var initial=backdrop;
+        if(initial==null)return;
         await Task.Delay(1400);
         if(backdrop!=initial||usingBackdrop)return;
         if(waitingArea.HasValue){
@@ -300,46 +302,78 @@ internal sealed class LaunchTransition : IDisposable {
         if(Desktop.IsIconic(w)||!Desktop.IsWindowVisible(w))Desktop.ShowWindowAsync(w,9);
         PrepareCapture(w);
         var budget=Stopwatch.StartNew();
-        WindowFrame frame=cached!=null&&cached.Valid(w)&&cached.Texture==cached.Bounds.Size&&cached.HasCurrentBounds(w)?cached:null;
+        WindowFrame frame=null;
+        var lastRect=Rectangle.Empty;
+        long stableSince=0;
         // Allow the app to complete its first layout. A bounded timeout keeps a
         // nonresponsive or capture-protected client available through Windows.
-        while(frame==null&&!closed&&current()&&budget.ElapsedMilliseconds<captureMs){
-            if(IsHungAppWindow(w))break;
-            if(!Desktop.IsIconic(w)){
+        while(!closed&&current()&&budget.ElapsedMilliseconds<captureMs){
+            if(IsHungAppWindow(w)||!WindowFrame.Allowed(w))break;
+            var rect=Desktop.IsIconic(w)||!Desktop.IsWindowVisible(w)?Rectangle.Empty:WindowFrame.DisplayBounds(w);
+            if(lastRect!=rect){
+                stableSince=budget.ElapsedMilliseconds;lastRect=rect;
+                if(!rect.IsEmpty)WindowFrame.RequestRestorePaint(w);
+            }
+            if(rect.Width>=24&&rect.Height>=24&&budget.ElapsedMilliseconds-stableSince>=32){
+                if(cached!=null&&cached.Valid(w)&&cached.Texture==cached.Bounds.Size&&
+                   cached.HasCurrentBounds(w)&&cached.SameDisplayLayout(w)&&unchecked((uint)(Environment.TickCount-cached.CapturedAt))<650){
+                    frame=cached;break;
+                }
                 var capture=Task.Run(()=>WindowFrame.Capture(w,null,true,true));
                 if(await Task.WhenAny(capture,Task.Delay(Math.Max(1,Math.Min(350,captureMs-(int)budget.ElapsedMilliseconds))))!=capture)break;
                 var candidate=await capture;
-                if(candidate!=null&&candidate.HasCurrentBounds(w)&&MinimizeEffect.Ready){
+                if(candidate!=null&&candidate.Valid(w)&&candidate.HasCurrentBounds(w)&&rect==WindowFrame.DisplayBounds(w)&&
+                   (MinimizeEffect.Ready||usingBackdrop)){
                     frame=candidate;break;
                 }
             }
-            await Task.Delay(budget.ElapsedMilliseconds<250?16:60);
+            await Task.Delay(budget.ElapsedMilliseconds<100?16:60);
         }
         if(closed||!current())return;
 
         // First layout can also resize the window while PrintWindow is busy.
         // Never replay an expansion over an already visible client.
         if(usingBackdrop&&!Covered(w)){Release();DropBackdrop();activate();return;}
-        if((frame==null||!MinimizeEffect.Ready)&&usingBackdrop&&!IsHungAppWindow(w)){
-            // Some GPU clients do not implement PrintWindow. DWM can still animate their live surface.
-            await ExpandThumbnail(w,backdrop,backdropBounds,origin,()=>!closed&&current()&&Covered(w),Release);
-            if(closed||!current())return;
-            // Warm-up may have finished during live playback. This window has
-            // already expanded once; never replay it using the cached texture.
-            Release();DropBackdrop();activate();return;
+        if(!usingBackdrop&&requireUnshown&&!StillMasked(w)){Release();activate();return;}
+        var screen=System.Windows.Forms.Screen.FromHandle(w).Bounds;
+        var anchor=screen.Contains(origin)?origin:new Point(screen.Left+screen.Width/2,screen.Bottom-4);
+        if(frame!=null&&MinimizeEffect.Ready){
+            if(usingBackdrop){
+                var r=frame.Bounds;
+                r.Inflate(20,20);
+                r.Offset(-backdropBounds.Left,-backdropBounds.Top);
+                using(var region=new Region(r))backdrop.Clip(region);
+                backdropCoverage=Rectangle.Intersect(backdropCoverage,Rectangle.Inflate(frame.Bounds,20,20));
+            }
+            bool finished=false;
+            try{
+                effect=new MinimizeEffect(w,true);
+                await effect.Play(frame,anchor,null,()=>ui.Invoke(new Action(()=>{
+                    finished=true;Release();DropBackdrop();if(!closed&&current())activate();
+                })));
+            }catch(Exception e){Debug.WriteLine(e);}
+            if(finished||closed||!current()){
+                RunLog.Event("dock.launch","result="+(finished?"gpu":"cancelled")+" elapsedMs="+budget.ElapsedMilliseconds);
+                return;
+            }
         }
-        if(frame==null||!MinimizeEffect.Ready||(!usingBackdrop&&requireUnshown&&!StillMasked(w))){Release();DropBackdrop();activate();return;}
-        if(usingBackdrop){
-            var r=frame.Bounds;
-            r.Inflate(20,20);
-            r.Offset(-backdropBounds.Left,-backdropBounds.Top);
-            using(var region=new Region(r))backdrop.Clip(region);
+        // A broker can paint before DWM will register its thumbnail. Keep the
+        // same cover until the first draw succeeds, then never replay that draw.
+        bool played=usingBackdrop&&!IsHungAppWindow(w)&&await ExpandLive(w,current,anchor);
+        if(closed||!current())return;
+        RunLog.Event("dock.launch","result="+(played?"live":"native")+" elapsedMs="+budget.ElapsedMilliseconds);
+        Release();DropBackdrop();activate();
+    }
+    async Task<bool> ExpandLive(IntPtr w,Func<bool> current,Point anchor){
+        var clock=Stopwatch.StartNew();
+        Func<bool> valid=()=>!closed&&current()&&Desktop.IsWindowVisible(w)&&!Desktop.IsIconic(w)&&Covered(w);
+        while(valid()){
+            bool last=clock.ElapsedMilliseconds>=350;
+            if(await ExpandThumbnail(w,backdrop,backdropBounds,anchor,valid,Release,null,last))return true;
+            if(last)break;
+            await Task.Delay(16);
         }
-        effect=new MinimizeEffect(w,true);
-        await effect.Play(frame,origin,null,()=>ui.Invoke(new Action(()=>{
-            Release();DropBackdrop();if(!closed&&current())activate();
-        })));
-        if((held!=IntPtr.Zero||backdrop!=null)&&!closed&&current()){Release();DropBackdrop();activate();}
+        return false;
     }
     // Returns whether the compositor accepted a frame. Only a source that
     // never started may be retried, even if a later draw is interrupted.
@@ -352,7 +386,6 @@ internal sealed class LaunchTransition : IDisposable {
         var icon=new Point(origin.X-backdropBounds.Left,origin.Y-backdropBounds.Top);
         var clip=Rectangle.Union(target,new Rectangle(icon,new Size(1,1)));
         clip.Inflate(20,20);
-        if(started==null)using(var region=new Region(clip))backdrop.Clip(region);
         if(releaseSource!=null)releaseSource();
         // Keep a single complete, proportional surface. Sliced DWM rectangles
         // would be presented separately at slightly different scales.
@@ -361,12 +394,12 @@ internal sealed class LaunchTransition : IDisposable {
             if(!live&&!allowReveal)return false;
             bool submitted=false;
             bool finished=await ThumbnailMotion.Play(target,icon,current,(bounds,alpha)=>{
-                if(!submitted&&started!=null&&WindowFrame.DisplayBounds(w)!=placement)return false;
+                if(!submitted&&WindowFrame.DisplayBounds(w)!=placement)return false;
                 if(live)live=preview.Draw(bounds,null,alpha);
-                if(!live&&(started==null||(!submitted&&!allowReveal)))return false;
-                if(!submitted&&started!=null){
+                if(!live&&!submitted&&!allowReveal)return false;
+                if(!submitted){
                     using(var region=new Region(clip))backdrop.Clip(region);
-                    started();
+                    if(started!=null)started();
                 }
                 if(!live)backdrop.Reveal(clip,target,bounds);
                 submitted=true;

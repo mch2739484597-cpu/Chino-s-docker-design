@@ -92,6 +92,7 @@ internal sealed partial class Island {
             bar.Children.Add(Label("AI 助手",16,"#FAFAFF",true));
             wrap.Child=new StackPanel{Children={bar,content}};
         }
+        ShelfLayout.FitDialog(host,(FrameworkElement)host.Content,new Size(host.Width,host.Height),false);
         if(id=="clipboard")tools.AttachClipboardTarget(host);
         host.Closed+=(s,e)=>{
             detached=null;detachedId=null;

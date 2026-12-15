@@ -42,7 +42,7 @@ if($LASTEXITCODE){throw 'Music setup wizard build failed'}
 $musicResource="/resource:$(Join-Path $musicOutput $musicName),$musicName"
 $legalResources += $musicResource
 if($Architecture -eq 'x64'){
-    $musicSources=@('InfLinkSetup','GlassScroll','MusicComponents','GitHubNetwork','GitHubDownload','GitHubUpdates','DockUpdates','RunLog') | ForEach-Object { "work\$_.cs" }
+    $musicSources=@('InfLinkSetup','ShelfLayout','GlassScroll','MusicComponents','GitHubNetwork','GitHubDownload','GitHubUpdates','DockUpdates','RunLog') | ForEach-Object { "work\$_.cs" }
     & "$fx\csc.exe" /nologo /utf8output /target:winexe /platform:anycpu /optimize+ /codepage:65001 /define:STANDALONE_INFLINK /resource:work\GlassScroll.xaml,GlassScroll.xaml $musicResource /win32manifest:work\Desktop.manifest "/win32icon:work\Chino Docker design.ico" "/out:work\Chino.InfLink.Setup.exe" @refs @musicSources
     if($LASTEXITCODE){throw "InfLink standalone helper build failed ($LASTEXITCODE)"}
 }

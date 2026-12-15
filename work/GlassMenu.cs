@@ -45,6 +45,16 @@ internal static class GlassMenu {
         var menu=new ContextMenu();menu.Resources.MergedDictionaries.Add(Skin);
         menu.SetResourceReference(Control.ForegroundProperty,"PanelInk");
         menu.Template=(ControlTemplate)Skin["Menu"];menu.MaxHeight=Math.Max(110,SystemParameters.WorkArea.Height-66);
+        menu.Opened+=(s,e)=>{
+            var root=menu.PlacementTarget==null?null:Window.GetWindow(menu.PlacementTarget);
+            if(root!=null){
+                var handle=new System.Windows.Interop.WindowInteropHelper(root).Handle;
+                var area=System.Windows.Forms.Screen.FromHandle(handle).WorkingArea;
+                var dpi=System.Windows.Media.VisualTreeHelper.GetDpi(root);
+                menu.MaxHeight=Math.Max(1,area.Height/dpi.DpiScaleY-66);
+                menu.MaxWidth=Math.Max(1,area.Width/dpi.DpiScaleX-12);
+            }
+        };
         menu.Opened+=(s,e)=>menu.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded,new Action(()=>{
             if(menu.IsOpen){menu.UpdateLayout();Paint(menu,menu.Template.FindName("Body",menu) as Border,panel);}
         }));
@@ -52,7 +62,7 @@ internal static class GlassMenu {
             var item=e.OriginalSource as MenuItem;
             if(item!=null)item.Dispatcher.BeginInvoke(new Action(()=>{
                 var popup=item.Template.FindName("PART_Popup",item) as Popup;
-                if(popup!=null&&popup.IsOpen){var body=popup.Child as Border;if(body!=null){body.MaxHeight=menu.MaxHeight;body.UpdateLayout();Paint(menu,body,panel);}}
+                if(popup!=null&&popup.IsOpen){var body=popup.Child as Border;if(body!=null){body.MaxHeight=menu.MaxHeight;body.MaxWidth=menu.MaxWidth;body.UpdateLayout();Paint(menu,body,panel);}}
             }));
         }));
         return menu;
