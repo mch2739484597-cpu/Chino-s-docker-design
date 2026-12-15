@@ -109,12 +109,17 @@ class StatusProbe {
         set("bottomLabels",labels);labels[clock].Content=clock;clock.FontSize=13;
         icons.Children.Add(cell(34));icons.Children.Add(cell(34));
         var wifi=cell(34);var bt=cell(34);var sound=cell(34);
+        var network=new TextBlock();var bluetooth=new TextBlock();var audio=new TextBlock();
+        set("net",network);set("bluetooth",bluetooth);set("audio",audio);
+        labels.Add(network,wifi);labels.Add(bluetooth,bt);labels.Add(audio,sound);
         foreach(var e in new FrameworkElement[]{labels[quick],labels[clock],divider,tray,icons,wifi,bt,sound,labels[power],menu,more})row.Children.Add(e);
         Action<double> apply=budget=>{
             double measured=(double)Call(bar,"MeasureDockStatus",budget);
             tools.Arrange(new Rect(0,0,budget,44));tools.UpdateLayout();
             Check(measured<=budget&&tools.DesiredSize.Width<=budget&&tools.DesiredSize.Height==44,"layout overflow "+budget);
-            Check(wifi.ActualWidth==34&&bt.ActualWidth==34&&sound.ActualWidth==34,"device width");
+            if(budget>=136)Check(wifi.ActualWidth==34&&bt.ActualWidth==34&&sound.ActualWidth==34,"device width");
+            else Check(wifi.Visibility==Visibility.Collapsed&&bt.Visibility==Visibility.Collapsed&&
+                sound.Visibility==Visibility.Collapsed&&more.ActualWidth==34,"compact control center");
         };
         apply(620);
         Check(more.Visibility==Visibility.Collapsed&&icons.Visibility==Visibility.Visible,"wide icons");
@@ -124,6 +129,7 @@ class StatusProbe {
         apply(265);
         Check(labels[clock].Visibility==Visibility.Visible&&labels[quick].Visibility==Visibility.Collapsed,"clock priority");
         apply(136);Check(tray.Visibility==Visibility.Collapsed&&more.Visibility==Visibility.Visible,"narrow");
+        apply(135);apply(72);
         apply(620);Check(brand.Visibility==Visibility.Visible&&more.Visibility==Visibility.Collapsed,"restore");
         Call(bar,"ApplyBottomInk",wifi,true);Call(bar,"ApplyBottomInk",bt,false);
         Check(wifi.Foreground==Brushes.Black&&bt.Foreground==Brushes.White,"independent ink");

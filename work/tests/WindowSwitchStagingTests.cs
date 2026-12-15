@@ -140,6 +140,46 @@ internal static class WindowSwitchStagingTests {
         stage.Expand(new IntPtr(5),()=>true,()=>activated++).GetAwaiter().GetResult();
         Check(activated==1&&!TransitionSurface.Visible,"partly uncovered client replayed or failed to activate");
     }
+    static void CheckLaunchFallback(int misses,bool failDraw){
+        const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
+        var stage=(LaunchTransition)FormatterServices.GetUninitializedObject(typeof(LaunchTransition));
+        typeof(LaunchTransition).GetField("gate",fields).SetValue(stage,new object());
+        typeof(LaunchTransition).GetField("previouslyVisible",fields).SetValue(stage,new HashSet<IntPtr>());
+        FullscreenSession.MockLaunch=false;
+        WindowFrame.BoundsNow=new Rectangle(20,20,850,600);
+        Desktop.Minimized=Desktop.Hidden=false;
+        ThumbnailMotion.Frames=WindowPreview.DrawCalls=TransitionSurface.Revealed=0;
+        WindowPreview.EmptyAttempts=misses;WindowPreview.FailFirstDraw=failDraw;
+        stage.CoverLaunch(IntPtr.Zero,Rectangle.Empty,IntPtr.Zero);
+        int activated=0;
+        stage.Expand(new IntPtr(5),()=>true,()=>activated++,0).GetAwaiter().GetResult();
+        Check(activated==1&&!TransitionSurface.Visible&&ThumbnailMotion.Frames==1,"cold start did not animate exactly once");
+        Check(TransitionSurface.Revealed==(misses==Int32.MaxValue?1:0),"wrong cold launch recovery");
+        if(failDraw)Check(WindowPreview.DrawCalls>=2,"launch did not retry a rejected draw");
+    }
+    static void CheckSwitch(int delay,int misses,bool rejectFirstDraw){
+        var target=new IntPtr(3);
+        Desktop.Front=new IntPtr(2);
+        Desktop.Minimized=Desktop.Hidden=false;
+        WindowFrame.BoundsNow=new Rectangle(0,0,2560,1600);
+        DockSettings.AnimationsEnabled=true;
+        TransitionSurface.Fail=false;
+        ThumbnailMotion.Frames=WindowPreview.DrawCalls=TransitionSurface.Revealed=0;
+        WindowPreview.EmptyAttempts=misses;WindowPreview.FailFirstDraw=rejectFirstDraw;
+        int calls=0;
+        var clock=new System.Diagnostics.Stopwatch();
+        WindowFrame.Exposed=()=>!clock.IsRunning||clock.ElapsedMilliseconds>=delay;
+        using(var motion=new WindowSwitchAnimation(target,()=>true)){
+            motion.Play(new Point(300,1500),new IntPtr(4),null,()=>{
+                calls++;Check(TransitionSurface.Visible,"missing cover on occluded switch");
+                clock.Start();Desktop.Front=target;
+            }).GetAwaiter().GetResult();
+        }
+        WindowFrame.Exposed=null;
+        Check(calls==1&&!TransitionSurface.Visible&&ThumbnailMotion.Frames==1,"visible switch animation wrong");
+        Check(TransitionSurface.Revealed==(misses==Int32.MaxValue?1:0),"wrong switch recovery");
+        if(rejectFirstDraw)Check(WindowPreview.DrawCalls>=2,"switch did not retry a rejected draw");
+    }
     [STAThread] static int Main(){
         try{
             CheckHandoff(true,false,true,false);
@@ -175,6 +215,9 @@ internal static class WindowSwitchStagingTests {
             Console.WriteLine("PASS hidden/new/foreground CloudMusic console ignored, player and command windows retained");
             CheckSlowLaunch();
             Console.WriteLine("PASS slow launch with resized client, previous-bounds match and single native activation");
+            CheckLaunchFallback(5,false);CheckLaunchFallback(0,true);CheckLaunchFallback(Int32.MaxValue,false);
+            CheckSwitch(240,3,false);CheckSwitch(180,0,true);CheckSwitch(0,Int32.MaxValue,false);
+            Console.WriteLine("PASS cold launch and occluded switch with late exposure, initial thumbnail failures and missing DWM");
             return 0;
         }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
     }
@@ -255,7 +298,7 @@ internal sealed class WindowFrame {
     internal static Rectangle BoundsNow=new Rectangle(0,0,800,600);
     internal static Func<Rectangle> ReadBounds;
     internal static Rectangle DisplayBounds(IntPtr h){return ReadBounds==null?BoundsNow:ReadBounds();}
-    internal static WindowFrame Capture(IntPtr h,WindowFrame previous,bool client,bool full){throw new NotSupportedException();}
+    internal static WindowFrame Capture(IntPtr h,WindowFrame previous,bool client,bool full){return null;}
 }
 internal sealed class MinimizeEffect {
     internal static bool Ready=true;
