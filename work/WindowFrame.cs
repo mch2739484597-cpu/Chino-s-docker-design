@@ -87,7 +87,7 @@ internal sealed class WindowFrame {
     }
     internal bool HasCurrentBounds(IntPtr h){
         var rect=DisplayBounds(h);
-        return Bounds==Rectangle.Intersect(rect,System.Windows.Forms.Screen.FromRectangle(rect).Bounds);
+        return Bounds==Rectangle.Intersect(rect,System.Windows.Forms.Screen.FromHandle(h).Bounds);
     }
     internal BitmapSource Preview() {
         var source=BitmapSource.Create(Texture.Width,Texture.Height,96,96,PixelFormats.Bgr32,null,Pixels,Texture.Width*4);
@@ -120,7 +120,9 @@ internal sealed class WindowFrame {
     internal static Rectangle DisplayBounds(IntPtr h) {
         if(!Desktop.IsIconic(h)){
             Desktop.Rect r;
-            if((VisibleBounds(h,9,out r,16)!=0||r.Right<=r.Left||r.Bottom<=r.Top)&&!Desktop.GetWindowRect(h,out r))return Rectangle.Empty;
+            if(VisibleBounds(h,9,out r,16)==0&&r.Right>r.Left&&r.Bottom>r.Top)
+                return DisplaySpace.WindowBounds(h,Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom));
+            if(!Desktop.GetWindowRect(h,out r))return Rectangle.Empty;
             return Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
         }
         var p=new Placement{Size=Marshal.SizeOf(typeof(Placement))};
@@ -131,6 +133,24 @@ internal sealed class WindowFrame {
         bounds.Offset(monitor.WorkingArea.Left-monitor.Bounds.Left,monitor.WorkingArea.Top-monitor.Bounds.Top);
         return bounds;
     }
+    // GPU-backed apps often draw a caption and a few controls on a blank
+    // surface before the first document frame. Sample well inside the client.
+    // Test only expansion captures so a blank editor can still be minimized.
+    static bool WaitingForContent(BitmapData bits){
+        int different=0;
+        int first=Marshal.ReadInt32(bits.Scan0,bits.Height/2*bits.Stride+bits.Width/2*4)&0xffffff;
+        int r=first>>16,g=(first>>8)&255,b=first&255;
+        if(Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))>14)return false;
+        for(int y=4;y<=14;y++){
+            int row=bits.Height*y/18*bits.Stride;
+            for(int x=3;x<=21;x++){
+                int p=Marshal.ReadInt32(bits.Scan0,row+bits.Width*x/24*4);
+                if(Math.Abs((p&255)-b)+Math.Abs(((p>>8)&255)-g)+Math.Abs(((p>>16)&255)-r)>30&&++different>=3)
+                    return false;
+            }
+        }
+        return true;
+    }
     internal static WindowFrame Capture(IntPtr h,WindowFrame previous=null,bool clientOnly=false,bool fullSize=false) {
         if(!Allowed(h)||Desktop.IsIconic(h)||!Desktop.IsWindowVisible(h)||Desktop.IsHungAppWindow(h))return null;
         int pid;uint tid=Desktop.GetWindowThreadProcessId(h,out pid);
@@ -140,7 +160,8 @@ internal sealed class WindowFrame {
         if(window.Width<24||window.Height<24||(long)window.Width*window.Height>18000000)return null;
         Rectangle crop=window;
         crop.Intersect(DisplayBounds(h));
-        crop.Intersect(System.Windows.Forms.Screen.FromRectangle(window).Bounds);
+        var display=System.Windows.Forms.Screen.FromHandle(h).Bounds;
+        crop.Intersect(display);
         if(crop.Width<24||crop.Height<24)return null;
         using(var bitmap=new Bitmap(window.Width,window.Height,System.Drawing.Imaging.PixelFormat.Format32bppRgb)) {
             using(var graphics=Graphics.FromImage(bitmap)) {
@@ -187,6 +208,7 @@ internal sealed class WindowFrame {
             if(reduced!=null){using(var g=Graphics.FromImage(reduced))g.DrawImage(bitmap,new Rectangle(Point.Empty,texture),local,GraphicsUnit.Pixel);local=new Rectangle(Point.Empty,texture);}
             var bits=source.LockBits(local,ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
             try {
+                if(clientOnly&&fullSize&&WaitingForContent(bits))return null;
                 // Ignore blank capture buffers from minimized, protected or unpainted surfaces.
                 // A blank client often has a fully drawn caption and shadow.
                 // Validate the inside of the frame rather than its decorations.
@@ -202,7 +224,7 @@ internal sealed class WindowFrame {
                     int r=first>>16,g=(first>>8)&255,b=first&255;
                     if(Math.Max(r,Math.Max(g,b))<25||Math.Min(r,Math.Min(g,b))>232)return null;
                 }
-                return new WindowFrame(Rgb32.Rows(bits,0,texture.Height),crop,texture,pid,tid);
+                return new WindowFrame(Rgb32.Rows(bits,0,texture.Height),crop,texture,pid,tid,display);
             } finally{source.UnlockBits(bits);}
             }
         }
@@ -230,7 +252,7 @@ internal sealed class WindowFrame {
                 }finally{graphics.ReleaseHdc(dest);Desktop.ReleaseDC(IntPtr.Zero,dc);}
             }
             if(Desktop.IsIconic(h)||!Allowed(h)||VisibleRootAt(middle)!=h)return null;
-            return new WindowFrame(Rgb32.Read(bitmap),bounds,size,pid,tid);
+            return new WindowFrame(Rgb32.Read(bitmap),bounds,size,pid,tid,System.Windows.Forms.Screen.FromHandle(h).Bounds);
         }
     }
     internal void Draw(Graphics graphics,Rectangle target){

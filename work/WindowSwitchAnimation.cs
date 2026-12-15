@@ -10,6 +10,7 @@ using System.Windows.Threading;
 internal sealed class WindowSwitchAnimation : IDisposable {
     // This is a fail-open limit for a stuck restore, not the animation duration.
     internal const int RestoreBudgetMs=2200;
+    const int SwitchBudgetMs=1100;
     static readonly HashSet<IntPtr> captures=new HashSet<IntPtr>();
     readonly uint targetThread;
     readonly int targetProcess;
@@ -42,7 +43,7 @@ internal sealed class WindowSwitchAnimation : IDisposable {
     internal static bool HasExposedArea(IntPtr window){
         if(!Desktop.IsWindowVisible(window)||Desktop.IsIconic(window))return false;
         var bounds=WindowFrame.DisplayBounds(window);
-        bounds.Intersect(Screen.FromRectangle(bounds).Bounds);
+        bounds.Intersect(Screen.FromHandle(window).Bounds);
         if(bounds.IsEmpty||bounds.Width<=0||bounds.Height<=0)return false;
         // The centre can be covered by a small pinned utility. Sample the
         // window itself, not the pointer (which is still over the Dock).
@@ -66,17 +67,16 @@ internal sealed class WindowSwitchAnimation : IDisposable {
             if(stopped)break;
             var bounds=Exposed()?WindowFrame.DisplayBounds(target):Rectangle.Empty;
             if(bounds.Width>0&&bounds.Height>0){
-                if(!restoring)return bounds;
                 // Some clients expose an intermediate restored rect before
                 // committing their maximized placement. Do not clip to that rect.
-                if(!requestedPaint){WindowFrame.RequestRestorePaint(target);requestedPaint=true;}
+                if(restoring&&!requestedPaint){WindowFrame.RequestRestorePaint(target);requestedPaint=true;}
                 if(previous!=bounds)stableSince=clock.ElapsedMilliseconds;
                 long stable=clock.ElapsedMilliseconds-stableSince;
                 bool maximizing=expectMaximized&&(Desktop.GetWindowLong(target,-16)&0x1000000)==0;
-                if(stable>=(maximizing?160:16))return bounds;
+                if(stable>=(maximizing?160:restoring?32:12))return bounds;
             }
             previous=bounds;
-            int remaining=(restoring?RestoreBudgetMs:96)-(int)clock.ElapsedMilliseconds;
+            int remaining=(restoring?RestoreBudgetMs:SwitchBudgetMs)-(int)clock.ElapsedMilliseconds;
             if(remaining<=0)break;
             var poll=Task.Delay(Math.Min(restoring?16:12,remaining));
             if(sawTarget)await poll;
@@ -92,8 +92,8 @@ internal sealed class WindowSwitchAnimation : IDisposable {
         var clock=Stopwatch.StartNew();
         // A client repaint can be slow or blank immediately after SW_RESTORE.
         // Never queue repeated PrintWindow calls behind a hung window.
-        for(int i=0;i<(restoring?3:1)&&Current();i++){
-            if(i!=0)await Task.Delay(20*i);
+        for(int i=0;i<(restoring?8:5)&&Current();i++){
+            if(i!=0)await Task.Delay(Math.Min(105,20*i));
             int left=budgetMs-(int)clock.ElapsedMilliseconds;
             if(left<=0||!Current())break;
             lock(captures){
@@ -105,7 +105,7 @@ internal sealed class WindowSwitchAnimation : IDisposable {
                 catch(Exception e){Debug.WriteLine(e);return null;}
                 finally{lock(captures)captures.Remove(h);}
             });
-            if(await Task.WhenAny(capture,Task.Delay(left))!=capture)break;
+            if(await Task.WhenAny(capture,Task.Delay(Math.Min(225,left)))!=capture)break;
             var result=await capture;
             if(FullFrame(result,h))return result;
         }
@@ -119,7 +119,9 @@ internal sealed class WindowSwitchAnimation : IDisposable {
     internal async Task Play(Point origin,IntPtr dock,WindowFrame cached,Action activate,Action suppressNativeRestore=null){
         Rectangle screen=Rectangle.Empty;
         bool restoring=Desktop.IsIconic(target)||!Desktop.IsWindowVisible(target);
-        waitingForRestore=restoring;
+        waitingForRestore=true;
+        int budgetMs=restoring?RestoreBudgetMs:SwitchBudgetMs;
+        bool coveredEarly=restoring;
         bool expectMaximized=false;
         var clock=new Stopwatch();
         string outcome="native";
@@ -130,9 +132,11 @@ internal sealed class WindowSwitchAnimation : IDisposable {
                     expectMaximized=restoring&&WindowFrame.RestoresMaximized(target);
                     screen=Screen.FromHandle(target).Bounds;
                     if(!screen.Contains(origin))origin=new Point(screen.Left+screen.Width/2,screen.Bottom-4);
-                    // Cover before SW_RESTORE so a slow first paint cannot flash
-                    // the completed window. Visible switches retain their old order.
-                    background=TransitionSurface.CaptureDockScene(screen,dock,restoring);
+                    // Cover before activation also when an opaque front window
+                    // hides the entire target. Keep exposed windows interactive.
+                    if(!restoring&&original!=IntPtr.Zero&&original!=target)
+                        coveredEarly=HasExposedArea(original)&&!HasExposedArea(target);
+                    background=TransitionSurface.CaptureDockScene(screen,dock,coveredEarly);
                     if(restoring&&MinimizeEffect.Ready&&suppressNativeRestore!=null)suppressNativeRestore();
                 }
             }finally{clock.Start();activate();} // Once, synchronously, even if capture fails.
@@ -147,23 +151,27 @@ internal sealed class WindowSwitchAnimation : IDisposable {
                 if(placement.IsEmpty||!Exposed()||WindowFrame.DisplayBounds(target)!=placement)
                     placement=await WaitForVisibleSelection(clock,restoring,expectMaximized);
                 if(placement.IsEmpty||!Selected())return;
-                if(!restoring&&!background.ShowAfter(dock))return;
+                if(!coveredEarly){
+                    if(!background.ShowAfter(dock))return;
+                    coveredEarly=true;
+                }
                 var bounds=Rectangle.Intersect(placement,screen);
                 if(bounds.Width<=0||bounds.Height<=0||Screen.FromHandle(target).Bounds!=screen){outcome="display-changed";return;}
-                if(!restoring){Clip(bounds,screen,origin);BeginMotion(false);}
-                int remaining=RestoreBudgetMs-(int)clock.ElapsedMilliseconds;
+                int remaining=budgetMs-(int)clock.ElapsedMilliseconds;
                 WindowFrame frame=null;
                 // Even the live fallback needs a painted client. Request a
                 // client frame while the renderer is still warming up.
-                if(!triedGpu&&clock.ElapsedMilliseconds>=nextCaptureMs&&(restoring||MinimizeEffect.Ready)){
-                    frame=await CurrentFrame(cached,restoring?Math.Min(220,remaining):90,restoring);
+                if(!triedGpu&&clock.ElapsedMilliseconds>=nextCaptureMs&&
+                   (firstPreviewMs<0||remaining>170&&clock.ElapsedMilliseconds-firstPreviewMs<350)){
+                    int captureLimit=firstPreviewMs<0?(restoring?620:400):90;
+                    frame=await CurrentFrame(cached,Math.Min(captureLimit,remaining),restoring);
                     nextCaptureMs=clock.ElapsedMilliseconds+300;
                 }
                 if(!Selected())return;
-                if(!Current()||(restoring&&(!Exposed()||WindowFrame.DisplayBounds(target)!=placement)))continue;
+                if(!Exposed()||WindowFrame.DisplayBounds(target)!=placement){placement=Rectangle.Empty;nextCaptureMs=0;continue;}
                 if(frame!=null&&MinimizeEffect.Ready){
                     triedGpu=true;
-                    if(restoring)Clip(bounds,screen,origin);
+                    Clip(bounds,screen,origin);
                     BeginMotion(restoring);
                     try{
                         effect=new MinimizeEffect(target,true);
@@ -180,18 +188,18 @@ internal sealed class WindowSwitchAnimation : IDisposable {
                 if(firstPreviewMs<0)firstPreviewMs=clock.ElapsedMilliseconds;
                 // If DWM never registers a thumbnail, progressively uncover
                 // the already restored client. Never replay a submitted frame.
-                bool allowReveal=restoring&&((previewAttempts>=8&&clock.ElapsedMilliseconds-firstPreviewMs>=350)||
-                    clock.ElapsedMilliseconds>=RestoreBudgetMs-60);
+                bool allowReveal=(previewAttempts>=8&&clock.ElapsedMilliseconds-firstPreviewMs>=350)||
+                    clock.ElapsedMilliseconds>=budgetMs-60;
                 previewAttempts++;
                 bool started=await LaunchTransition.ExpandThumbnail(target,background,screen,origin,Current,null,
-                    restoring?(Action)(()=>BeginMotion(true)):null,allowReveal);
+                    ()=>BeginMotion(restoring),allowReveal);
                 if(started){outcome="live";return;}
-                if(!restoring||!Selected())return;
+                if(!Selected())return;
                 await Task.Delay(16);
-            }while(restoring&&clock.ElapsedMilliseconds<RestoreBudgetMs);
+            }while(clock.ElapsedMilliseconds<budgetMs);
         }catch(Exception e){outcome=e.GetType().Name;Debug.WriteLine(e);}
         finally{
-            if(restoring)RunLog.Event("dock.restore","result="+(stopped||!selected()?"cancelled":outcome)+" elapsedMs="+clock.ElapsedMilliseconds);
+            RunLog.Event(restoring?"dock.restore":"dock.switch","result="+(stopped||!selected()?"cancelled":outcome)+" elapsedMs="+clock.ElapsedMilliseconds);
             Dispose();
         }
     }

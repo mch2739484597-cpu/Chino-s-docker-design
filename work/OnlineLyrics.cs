@@ -90,7 +90,7 @@ internal static class OnlineLyrics {
         using(var request=new HttpRequestMessage(HttpMethod.Get,url)){
             timeout.CancelAfter(4600);
             var ct=timeout.Token;
-            request.Headers.UserAgent.ParseAdd("Chino-Docker-design/2.3.5 (https://github.com/mch2739484597-cpu/Chino-s-docker-design)");
+            request.Headers.UserAgent.ParseAdd("Chino-Docker-design/2.3.6 (https://github.com/mch2739484597-cpu/Chino-s-docker-design)");
             request.Headers.Accept.ParseAdd("application/json, text/plain");
             try{
                 await rate.Enter(ct).ConfigureAwait(false);

@@ -28,7 +28,7 @@ foreach ($name in @($installer, 'ChinoDock.update', "$product 使用说明.html"
     $files[$name] = Join-Path $outputDir $name
 }
 $root = Split-Path $PSScriptRoot
-foreach ($name in @('LICENSE','THIRD-PARTY-NOTICES.md','Release-notes.md','docs/使用说明.md','docs/网易云音乐联动说明.md')) { $files[$name] = Join-Path $root $name }
+foreach ($name in @('LICENSE','THIRD-PARTY-NOTICES.md','Release-notes.md','docs/使用说明.md','docs/多屏使用说明.md','docs/网易云音乐联动说明.md')) { $files[$name] = Join-Path $root $name }
 foreach ($file in (Get-ChildItem (Join-Path $root 'licenses') -File)) { $files["licenses/$($file.Name)"] = $file.FullName }
 foreach ($arch in @('x64', 'x86')) {
     $folder = if ($arch -eq 'x64') { $PSScriptRoot } else { Join-Path $PSScriptRoot 'x86' }

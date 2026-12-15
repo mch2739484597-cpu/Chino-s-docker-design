@@ -67,9 +67,9 @@ internal sealed partial class ShellBars : Window {
     internal static void DismissNativeStart(){if(StartIsForeground())MediaKey(0x1b);}
     internal static void Native(bool visible){
         var w=Desktop.FindWindow("Shell_TrayWnd",null);
-        MaskBar(w,visible);
+        CoverBar(w,visible);
         w=IntPtr.Zero;while((w=Desktop.FindWindowEx(IntPtr.Zero,w,"Shell_SecondaryTrayWnd",null))!=IntPtr.Zero)
-            MaskBar(w,visible);
+            CoverBar(w,visible);
     }
     static EventWaitHandle undoAutoHide;
     internal static bool HideIdleTaskbar(IntPtr tray){
@@ -90,7 +90,8 @@ internal sealed partial class ShellBars : Window {
     }
     internal static void SetTaskbarMode(bool replace,bool autoHide){
         if(undoAutoHide==null)return;
-        if(!replace)Native(true);
+        WatchBars(replace);
+        Native(!replace);
         if(ScreenEdge.PrimaryTaskbar()!=IntPtr.Zero)
             ApplyAutoHidePreference(autoHide,undoAutoHide,ScreenEdge.NativeAutoHide,ScreenEdge.SetNativeAutoHide);
         if(replace)Native(false);
@@ -225,6 +226,10 @@ internal sealed partial class ShellBars : Window {
         double throughBrand=throughPower+BottomBrandLimit+4;
         bool allFit=width>=throughBrand+appIcons.Children.Count*BottomCell;
         double available=allFit?width:width-BottomCell;
+        // All three devices open the same control center. When fewer than
+        // four cells fit, keep the full-size More button and its controls.
+        bottomLabels[net].Visibility=bottomLabels[bluetooth].Visibility=bottomLabels[audio].Visibility=
+            available>=3*BottomCell?Visibility.Visible:Visibility.Collapsed;
         trayButton.Visibility=available>=throughTray?Visibility.Visible:Visibility.Collapsed;
         bottomLabels[time].Visibility=available>=throughClock?Visibility.Visible:Visibility.Collapsed;
         bottomLabels[quickButton].Visibility=bottomDivider.Visibility=available>=throughControls?Visibility.Visible:Visibility.Collapsed;
@@ -233,7 +238,9 @@ internal sealed partial class ShellBars : Window {
         appIcons.Visibility=allFit?Visibility.Visible:Visibility.Collapsed;
         moreButton.Visibility=allFit?Visibility.Collapsed:Visibility.Visible;
         row.InvalidateMeasure();desktopLeft.InvalidateMeasure();bottomTools.InvalidateMeasure();
-        UpdateClock();RefreshBottomMotion();
+        UpdateClock();
+        if(!AtBottom)FitTopBar(ActualWidth);
+        RefreshBottomMotion();
     }
     internal IEnumerable<FrameworkElement> BottomMotionItems(){
         if(!AtBottom)yield break;
@@ -320,6 +327,7 @@ internal sealed partial class ShellBars : Window {
         }
         row.Children.Clear();
         foreach(var pair in bottomLabels){
+            pair.Key.Visibility=Visibility.Visible;
             pair.Key.IsHitTestVisible=!bottom;
             if(bottom)pair.Value.Content=pair.Key==net?bottomWifi:pair.Key;else pair.Value.Content=null;
         }
@@ -329,6 +337,7 @@ internal sealed partial class ShellBars : Window {
             button.VerticalAlignment=bottom?VerticalAlignment.Center:VerticalAlignment.Stretch;
         }
         foreach(var item in bottom?bottomItems:topItems)row.Children.Add(item);
+        moreButton.Height=bottom?44:30;
         to.Children.Add(desktopLeft);to.Children.Add(row);
         var frame=(Border)Content;
         frame.CornerRadius=new CornerRadius(bottom?21:0);
@@ -461,9 +470,13 @@ internal sealed partial class ShellBars : Window {
     void OpenStatusMore(){
         Dismiss();
         statusMore.Items.Clear();
+        if(!AtBottom&&!topShortcuts[0].IsVisible){
+            MoreCommand("应用",openApps);
+            MoreCommand("文件",()=>{closeLauncher();Process.Start("explorer.exe");});
+        }
         if(!desktopLeft.Children[0].IsVisible)MoreCommand("切换平板桌面",ToggleTablet);
         if(!bottomLabels[quickButton].IsVisible)MoreCommand("控制中心",()=>{if(TabletActive)ShowTabletCenter(true);else Panel("控制中心",moreButton);});
-        if(!bottomLabels[time].IsVisible)MoreCommand("日历和通知",()=>{if(TabletActive)ShowTabletCenter(false);else Panel("日历",moreButton);});
+        if(!time.IsVisible)MoreCommand("日历和通知",()=>{if(TabletActive)ShowTabletCenter(false);else Panel("日历",moreButton);});
         if(!trayButton.IsVisible)MoreCommand("所有托盘图标",Overflow);
         if(!appIcons.IsVisible)foreach(var name in buttons.Keys.Take(3)){
             string target=name;MoreCommand(target,()=>{closeLauncher();OpenTrayApp(target,moreButton);});
@@ -476,10 +489,38 @@ internal sealed partial class ShellBars : Window {
         double x=moreButton.TranslatePoint(new Point(moreButton.ActualWidth/2,0),surface).X;
         statusMore.PlacementTarget=surface;statusMore.Placement=PlacementMode.Custom;
         statusMore.CustomPopupPlacementCallback=(size,target,offset)=>new[]{
-            new CustomPopupPlacement(new Point(x-size.Width/2,-size.Height-4),PopupPrimaryAxis.Horizontal)};
+            new CustomPopupPlacement(new Point(x-size.Width/2,AtBottom?-size.Height-4:target.Height+4),PopupPrimaryAxis.Horizontal)};
         statusMore.IsOpen=true;
     }
+    readonly Action openApps;
+    void FitTopBar(double width){
+        if(AtBottom||width<=0||moreButton==null)return;
+        // Leave the collapsed island and both click targets clear of each
+        // other on portrait displays. Hidden actions stay in the More menu.
+        double side=Math.Max(34,(width-222)/2-12);
+        var brand=(Button)desktopLeft.Children[0];
+        bool foldLeft=side<184;
+        foreach(var item in topShortcuts)item.Visibility=foldLeft?Visibility.Collapsed:Visibility.Visible;
+        brand.Visibility=side<90?Visibility.Collapsed:Visibility.Visible;
+        brand.MaxWidth=Math.Max(16,side-(foldLeft?18:116));
+        desktopLeft.InvalidateMeasure();
+        if(!row.Children.Contains(moreButton))row.Children.Add(moreButton);
+        moreButton.Height=30;
+        foreach(var item in topItems)item.Visibility=Visibility.Visible;
+        moreButton.Visibility=foldLeft?Visibility.Visible:Visibility.Collapsed;
+        var infinity=new Size(Double.PositiveInfinity,Double.PositiveInfinity);
+        foreach(var group in new UIElement[][]{new UIElement[]{appIcons},new UIElement[]{power,powerMenuButton},
+            new UIElement[]{net,bluetooth,audio},new UIElement[]{time},new UIElement[]{trayButton}}){
+            row.InvalidateMeasure();
+            row.Measure(infinity);
+            if(row.DesiredSize.Width<=side)break;
+            moreButton.Visibility=Visibility.Visible;
+            foreach(var item in group)item.Visibility=Visibility.Collapsed;
+        }
+        row.InvalidateMeasure();
+    }
     public ShellBars(Action openApps,Action closeLauncher,Action openTaskManager,Action openTaskbarSettings){
+        this.openApps=openApps;
         ContextMenu=GlassMenu.Create();
         foreach(var action in new[]{Tuple.Create("任务管理器",openTaskManager),Tuple.Create("任务栏设置",openTaskbarSettings)}){
             var cmd=new MenuItem{Header=action.Item1};var run=action.Item2;
@@ -705,31 +746,44 @@ internal sealed partial class ShellBars : Window {
             name.IndexOf("隐藏",StringComparison.Ordinal)>=0||name.IndexOf("hidden icons",StringComparison.OrdinalIgnoreCase)>=0||
             name.IndexOf("system tray overflow",StringComparison.OrdinalIgnoreCase)>=0||name.IndexOf("溢出",StringComparison.Ordinal)>=0;
     }
-    static bool InvokeTrayButton(AutomationElement el,bool show){
+    static bool InvokeTrayButton(AutomationElement el){
         if(!IsChevron(el))return false;
         object pattern;
-        if(el.TryGetCurrentPattern(InvokePattern.Pattern,out pattern)){if(TrayVisible()!=show)((InvokePattern)pattern).Invoke();return true;}
-        if(el.TryGetCurrentPattern(TogglePattern.Pattern,out pattern)){if(TrayVisible()!=show)((TogglePattern)pattern).Toggle();return true;}
+        if(el.TryGetCurrentPattern(InvokePattern.Pattern,out pattern)){if(!TrayVisible())((InvokePattern)pattern).Invoke();return true;}
+        if(el.TryGetCurrentPattern(TogglePattern.Pattern,out pattern)){if(!TrayVisible())((TogglePattern)pattern).Toggle();return true;}
         return false;
     }
+    // Explorer may already be dismissing the overflow as our next panel
+    // takes focus. A queued chevron click would toggle it back on. Never
+    // send Escape to whichever window happens to have focus at that point.
+    static bool HideOverflow(IntPtr w){
+        if(w==IntPtr.Zero||!Desktop.IsWindowVisible(w))return true;
+        int pid,shell;
+        var name=new System.Text.StringBuilder(64);
+        return Desktop.GetWindowThreadProcessId(Desktop.FindWindow("Shell_TrayWnd",null),out shell)!=0&&
+            Desktop.GetWindowThreadProcessId(w,out pid)!=0&&pid==shell&&
+            Desktop.GetClassName(w,name,name.Capacity)!=0&&Array.IndexOf(trayClasses,name.ToString())>=0&&
+            Desktop.ShowWindowAsync(w,0);
+    }
     internal static bool SetNativeTray(bool show){
+        if(!show)return HideOverflow(TrayHandle());
         try{
-            if(TrayVisible()==show)return true;
+            if(TrayVisible())return true;
             var bar=Desktop.FindWindow("Shell_TrayWnd",null);if(bar==IntPtr.Zero)return false;
             var root=AutomationElement.FromHandle(bar);
             var focused=AutomationElement.FocusedElement;
-            if(focused!=null&&focused.Current.ProcessId==root.Current.ProcessId&&InvokeTrayButton(focused,show))return true;
+            if(focused!=null&&focused.Current.ProcessId==root.Current.ProcessId&&InvokeTrayButton(focused))return true;
             var notify=Desktop.FindWindowEx(bar,IntPtr.Zero,"TrayNotifyWnd",null);
             var classic=notify==IntPtr.Zero?IntPtr.Zero:Desktop.FindWindowEx(notify,IntPtr.Zero,"Button",null);
-            if(classic!=IntPtr.Zero&&InvokeTrayButton(AutomationElement.FromHandle(classic),show))return true;
+            if(classic!=IntPtr.Zero&&InvokeTrayButton(AutomationElement.FromHandle(classic)))return true;
             var chevron=root.FindFirst(TreeScope.Descendants,new OrCondition(
                 new PropertyCondition(AutomationElement.AutomationIdProperty,"SystemTrayIcon"),
                 new PropertyCondition(AutomationElement.AutomationIdProperty,"SystemTray.ChevronButton")));
-            if(InvokeTrayButton(chevron,show))return true;
+            if(InvokeTrayButton(chevron))return true;
             var nodes=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button));
-            foreach(AutomationElement el in nodes)if(InvokeTrayButton(el,show))return true;
+            foreach(AutomationElement el in nodes)if(InvokeTrayButton(el))return true;
             var active=AutomationElement.FocusedElement;
-            if(active!=null&&active.Current.ProcessId==root.Current.ProcessId&&IsChevron(active)){if(TrayVisible()!=show)MediaKey(0x0D);return true;}
+            if(active!=null&&active.Current.ProcessId==root.Current.ProcessId&&IsChevron(active)){if(!TrayVisible())MediaKey(0x0D);return true;}
         }catch(ElementNotAvailableException){}catch(InvalidOperationException){}catch(COMException){}
         return false;
     }
@@ -893,7 +947,7 @@ internal sealed partial class ShellBars : Window {
                 icon.MouseLeftButtonUp+=(s,e)=>{closeLauncher();Dismiss();OpenTrayApp(target,icon);};appIcons.Children.Add(icon);
             }
         }
-        if(AtBottom)UpdateBottomWidth();
+        if(AtBottom)UpdateBottomWidth();else FitTopBar(ActualWidth);
     }
     async void OpenTrayApp(string name,FrameworkElement anchor=null){
         AutomationElement el;if(!buttons.TryGetValue(name,out el))return;
@@ -989,18 +1043,18 @@ internal sealed partial class ShellBars : Window {
     void ReleasePreparation(){
         TrayGlass.Restore(preparingTray);UnmaskTray(preparingTray);preparingTray=IntPtr.Zero;
     }
-    void PrepareCurrentTray(){
-        var w=TrayHandle();
+    void PrepareCurrentTray(){PrepareTray(TrayHandle());}
+    void PrepareTray(IntPtr w){
         if(w==preparingTray)return;
         ReleasePreparation();preparingTray=w;
         if(w!=IntPtr.Zero && !TrayGlass.Suppress(w))MaskUnshapedTray(w);
     }
     bool CurrentTrayRequest(int request){return (SurfaceVisible||!wantTray) && request==trayRequest;}
-    async Task<bool> InvokeChevron(bool show,int request){
+    async Task<bool> InvokeChevron(int request){
         // UI Automation can block inside Explorer. Isolate that call so abandoning
         // a request cannot leave a worker waiting to toggle a later tray.
-        if(!CurrentTrayRequest(request)||TrayVisible()==show)return true;
-        var start=new ProcessStartInfo(typeof(ShellBars).Assembly.Location,show?"--tray-open":"--tray-close"){
+        if(!CurrentTrayRequest(request)||TrayVisible())return true;
+        var start=new ProcessStartInfo(typeof(ShellBars).Assembly.Location,"--tray-open"){
             UseShellExecute=false,CreateNoWindow=true
         };
         using(var worker=await Task.Run(()=>Process.Start(start))){
@@ -1008,11 +1062,11 @@ internal sealed partial class ShellBars : Window {
             try{
                 var clock=Stopwatch.StartNew();
                 while(CurrentTrayRequest(request)&&!worker.HasExited&&clock.ElapsedMilliseconds<1800){
-                    if(show)PrepareCurrentTray();
-                    if(TrayVisible()==show)break;
+                    PrepareCurrentTray();
+                    if(TrayVisible())break;
                     await Task.Delay(12);
                 }
-                return TrayVisible()==show||!worker.HasExited||worker.ExitCode==0;
+                return TrayVisible()||!worker.HasExited||worker.ExitCode==0;
             }finally{
                 try{if(!worker.HasExited)worker.Kill();}catch(InvalidOperationException){}
             }
@@ -1079,32 +1133,53 @@ internal sealed partial class ShellBars : Window {
         // TrayGlass owns the capture deadline. Do not block a second click or
         // keep the command busy while waiting for UI Automation to settle.
     }
-    async Task ChangeTray(bool show,int request){
-        if(show)await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+    async Task CloseTray(int request,bool interrupted){
+        // Keep the input surface transparent until Explorer acknowledges the
+        // hide. If an open was in flight, its UIA call can land after cancellation.
+        var clock=Stopwatch.StartNew();
+        long quietUntil=interrupted?400:60;
+        while(CurrentTrayRequest(request)){
+            var w=TrayHandle();
+            if(w!=IntPtr.Zero&&Desktop.IsWindowVisible(w)){
+                PrepareTray(w);
+                HideOverflow(w);
+                quietUntil=Math.Max(quietUntil,clock.ElapsedMilliseconds+60);
+            }else if(clock.ElapsedMilliseconds>=quietUntil)break;
+            // Fail open if Explorer is unresponsive. Never leave an invisible
+            // hit target on the desktop or keep a timer running indefinitely.
+            if(clock.ElapsedMilliseconds>=900)break;
+            await Task.Delay(20);
+        }
+        if(CurrentTrayRequest(request))RetireTrayGlass();
+    }
+    async Task OpenTray(int request){
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
 
-        // An auto-hidden taskbar can withdraw its chevron from the accessibility tree.
-        // Wake the notification area while the isolated UIA helper is starting.
-        if(show&&CurrentTrayRequest(request)&&!TrayVisible()&&ScreenEdge.NativeAutoHide())Shortcut(0x5B,0x42);
-        for(int attempt=0;attempt<3&&CurrentTrayRequest(request)&&TrayVisible()!=show;attempt++){
-            if(show){
-                PrepareCurrentTray();
-                if(attempt>0){
-                    Shortcut(0x5B,0x42);
-                    await Task.Delay(160);
-                    if(!CurrentTrayRequest(request)||TrayVisible())break;
+        // First use the accessible overflow button directly. Win+B wakes
+        // Explorer's whole taskbar; reserve it for an unavailable chevron.
+        CheckEdgeMask();
+        for(int attempt=0;attempt<3&&CurrentTrayRequest(request)&&!TrayVisible();attempt++){
+            PrepareCurrentTray();
+            if(attempt>0){
+                CheckEdgeMask();
+                Shortcut(0x5B,0x42);
+                for(int i=0;i<8&&CurrentTrayRequest(request)&&!TrayVisible();i++){
+                    await Task.Delay(20);CheckEdgeMask();
                 }
+                if(!CurrentTrayRequest(request)||TrayVisible())break;
             }
-            if(!show && Desktop.GetForegroundWindow()==TrayHandle())MediaKey(0x1B);
-            else if(!await InvokeChevron(show,request))continue;
+            if(!await InvokeChevron(request))continue;
+            CheckEdgeMask();
             var clock=Stopwatch.StartNew();
-            while(CurrentTrayRequest(request)&&TrayVisible()!=show&&clock.ElapsedMilliseconds<350){
-                if(show)PrepareCurrentTray();
+            while(CurrentTrayRequest(request)&&!TrayVisible()&&clock.ElapsedMilliseconds<350){
+                CheckEdgeMask();
+                PrepareCurrentTray();
                 await Task.Delay(25);
             }
         }
         if(!CurrentTrayRequest(request))return;
-        if(show&&TrayVisible())await PresentTray(request);
-        else if(show)OfferTrayRetry();else RetireTrayGlass();
+        if(TrayVisible())await PresentTray(request);
+        else OfferTrayRetry();
     }
     async void RequestTray(bool show){
         if(!show&&!wantTray&&!trayBusy)return;
@@ -1128,15 +1203,24 @@ internal sealed partial class ShellBars : Window {
         trayBusy=true;
         try{
             int request;
+            bool interruptedOpen=false;
             do{
                 request=trayRequest;
-                try{await ChangeTray(wantTray,request);}
+                bool opening=wantTray;
+                try{
+                    if(opening)await OpenTray(request);
+                    else await CloseTray(request,interruptedOpen);
+                }
                 catch(System.ComponentModel.Win32Exception){if(wantTray)OfferTrayRetry();else ClearTrayGlass();}
-                finally{if(request==trayRequest||!TrayVisible())ReleasePreparation();}
+                finally{
+                    // Transfer the mask only if another pass will consume it.
+                    interruptedOpen=opening&&request!=trayRequest;
+                    if(request==trayRequest||(!SurfaceVisible&&wantTray))ReleasePreparation();
+                }
             }while((SurfaceVisible||!wantTray)&&request!=trayRequest);
         }finally{
             trayBusy=false;
-            bool keep=SurfaceVisible&&(needsTrayRetry||TrayVisible());
+            bool keep=wantTray&&SurfaceVisible&&(needsTrayRetry||TrayVisible());
             SetTrayIntent(keep);
             // Explorer may dismiss the flyout between Invoke and Start, before
             // the glass timer can observe it. Do not strand the preview HWND.

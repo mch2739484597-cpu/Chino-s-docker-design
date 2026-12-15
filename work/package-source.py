@@ -19,7 +19,9 @@ tag_version = version if binary_version == version + ".0" else binary_version
 beta = "--beta" in sys.argv[1:]
 if beta:
     beta_version = re.search(r"^VersionInfoProductTextVersion=(.+)$", (work / "LumaDock.iss").read_text(encoding="utf-8-sig"), re.M)[1].strip()
-    if not re.fullmatch(re.escape(version) + r"-beta(?:[.]\d+)?",beta_version):
+    base_version = version.split("-beta", 1)[0]
+    if (version not in (base_version, beta_version) or
+            not re.fullmatch(re.escape(base_version) + r"-beta(?:[.]\d+)?",beta_version)):
         raise ValueError("Expected a matching beta version")
     out = out / f"v{beta_version}"
     out.mkdir(parents=True, exist_ok=True)
@@ -32,7 +34,7 @@ if not beta:
             asset["digest"] != "sha256:" + hashlib.sha256(windows.read_bytes()).hexdigest()):
         raise ValueError("The tagged update manifest and Windows ZIP do not match")
 patterns = [
-    ".gitignore", "LICENSE", "README.md", "Release-notes.md", "docs/使用说明.md", "docs/网易云音乐联动说明.md", "THIRD-PARTY-NOTICES.md", "licenses/*", "updates/release.json",
+    ".gitignore", "LICENSE", "README.md", "Release-notes.md", "docs/使用说明.md", "docs/网易云音乐联动说明.md", "docs/多屏使用说明.md", "THIRD-PARTY-NOTICES.md", "licenses/*", "updates/release.json",
     "work/*.cs", "work/*.cpp", "work/*.hlsl", "work/*.xaml", "work/Desktop.manifest",
     "work/BrandMarks.xml", "work/Chino Docker design.ico", "work/LumaDock.iss", "work/ChinoMusicSetup.iss",
     "work/build-webchat.ps1", "work/IslandChatPage.js", "work/tests/IslandChatPageTests.js", "work/build.ps1", "work/build-genie.ps1", "work/package-release.ps1", "work/package-source.py",
