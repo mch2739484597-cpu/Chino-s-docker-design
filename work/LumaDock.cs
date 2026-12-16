@@ -15,9 +15,9 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyVersion("2.3.6.0")]
-[assembly:System.Reflection.AssemblyFileVersion("2.3.6.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.3.6")]
+[assembly:System.Reflection.AssemblyVersion("2.3.7.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.3.7.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.3.7")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -525,7 +525,7 @@ internal sealed partial class Dock : Window {
         edgeTimer.Tick+=(s,e)=>TrackEdge();
         refresh.Tick+=(s,e)=>{if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Refresh();UpdateDock();};
         Closing+=(s,e)=>CloseSecondaryShelves();
-        Closing+=(s,e)=>{closing=true;shortcutArrows.Dispose();selection++;EndLaunch(opening);if(hoverPreview!=null)hoverPreview.Dismiss();if(overview!=null)overview.Close();if(banners!=null)banners.Dispose();if(windowEvents!=null)windowEvents.Dispose();if(volumeHud!=null)volumeHud.Close();edgeTimer.Stop();ReleaseIdleTaskbar();if(upperEdge!=null)upperEdge.Dispose();if(guardReady)ShellBars.SetTaskbarMode(false,false);if(recoveryIcon!=null)recoveryIcon.Dispose();if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Suspend();if(settingsWindow!=null)settingsWindow.Close();if(desktopIcons!=null){desktopIcons.Dispose();desktopIcons=null;}if(island!=null)island.Close();if(status!=null)status.Close();};
+        Closing+=(s,e)=>{closing=true;shortcutArrows.Dispose();selection++;EndLaunch(opening);if(hoverPreview!=null)hoverPreview.Dismiss();if(overview!=null)overview.Close();if(banners!=null)banners.Dispose();if(windowEvents!=null)windowEvents.Dispose();if(volumeHud!=null)volumeHud.Close();edgeTimer.Stop();ReleaseIdleTaskbar();if(upperEdge!=null)upperEdge.Dispose();if(guardReady)ShellBars.SetTaskbarMode(false,false);if(recoveryIcon!=null)recoveryIcon.Dispose();if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Suspend(guardReady);if(settingsWindow!=null)settingsWindow.Close();if(desktopIcons!=null){desktopIcons.Dispose();desktopIcons=null;}if(island!=null)island.Close();if(status!=null)status.Close();};
         Closed+=(s,e)=>{nativeTaskbarHover.Dispose();refresh.Stop();StopAnimation();StopTaskbarFrames();};
     }
     void ApplyFeatures(DockFeature next,bool first=false){
