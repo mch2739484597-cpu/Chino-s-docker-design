@@ -2,13 +2,19 @@
 
 Chino Docker design 为 Windows 10 和 Windows 11 提供桌面 Dock、窗口预览和平板模式。你可以固定常用应用，悬停预览同一应用的多个窗口，也可以通过状态栏管理 Wi-Fi、蓝牙和声音输出。控制中心随壁纸配色。
 
-## v2.3.6 · 多屏 Dock 与窗口动画优化
+## v2.3.7 · 修复退出 Dock 后多屏桌面图标错位
 
 [版本更新](Release-notes.md) · [使用说明](docs/使用说明.md) · [多屏设置](docs/多屏使用说明.md) · [网易云音乐联动](docs/网易云音乐联动说明.md)
 
+修复了部分多屏电脑退出 Dock 后，桌面图标从主屏跑到副屏、相互重叠的问题。开启「桌面图标为 Dock 留白」后，Dock 会按屏幕记录位置，退出时根据当前显示器排列还原图标，并在 Windows 恢复工作区后复核位置。
+
+如果旧版退出后图标已经错位，请在启动新版前先排好图标。新版会记录当前排列，无法推断之前已经丢失的布局。
+
+### 多屏 Dock
+
 将鼠标移到任意副屏的底边，即可在那块屏幕上呼出 Dock。所有屏幕共用固定应用、运行窗口和图标顺序。打开「设置 → 桌面与窗口 → 副屏 Dock」可切换为常驻显示或仅在主屏显示。灵动岛、状态栏和通知保留在主屏。
 
-本次更新改善了不同分辨率和缩放下的窗口位置、应用首次展开及还原动画，修复了小托盘切换到 Wi-Fi 或蓝牙时原生图标残留，以及部分桌面图标边角缺失的问题。从 v2.3.5 升级时，请选择与原版相同的安装范围。
+从 v2.3.6 升级时，请选择与原版相同的安装范围。
 
 ### 资源占用
 
@@ -117,7 +123,7 @@ v2.2.2 默认开启「自动选择 GitHub 下载加速线路」。需要下载�
 
 如果检查版本或获取附件失败，打开「设置 → 自动更新」，点击「一键修复 GitHub 直连」。Dock 会读取正式版信息并试取 Windows ZIP 的实际内容，在本应用内保存可用的官方连接方式。检测涵盖免代理直连、Windows 当前网络设置、GitHub Releases 和附件 API。修复结果会显示在按钮下方。旧版本如果无法联网更新，可以从发行包手动升级到 v2.2.2，后续版本即可使用加速功能。
 
-发布时先构建 Windows ZIP，打包脚本会同时生成 `updates/release.json`。把源码和这份清单提交到仓库，在该提交上创建正式版标签（如 `v2.3.6`），并用清单中的文件名将 Windows ZIP 上传到 Release 的 Assets，设为 Latest。GitHub API 可用时，客户端直接使用其附件摘要。通过公共加速线路查询版本时，客户端还会读取同标签的仓库清单进行核对，依次尝试 GitHub Raw 与 jsDelivr。下载完毕后继续校验 ZIP 的 SHA-256、包内清单、安装程序摘要及版本。
+发布时先构建 Windows ZIP，打包脚本会同时生成 `updates/release.json`。把源码和这份清单提交到仓库，在该提交上创建正式版标签（如 `v2.3.7`），并用清单中的文件名将 Windows ZIP 上传到 Release 的 Assets，设为 Latest。GitHub API 可用时，客户端直接使用其附件摘要。通过公共加速线路查询版本时，客户端还会读取同标签的仓库清单进行核对，依次尝试 GitHub Raw 与 jsDelivr。下载完毕后继续校验 ZIP 的 SHA-256、包内清单、安装程序摘要及版本。
 
 ## 报告问题
 
@@ -145,9 +151,9 @@ python .\work\package-source.py
 
 | 本地构建文件 | 对应的 GitHub Release 附件名 |
 | --- | --- |
-| `outputs/Chino Docker design-Setup.exe` | `Chino.Docker.design-2.3.6-Setup.exe` |
-| `outputs/Chino Docker design-2.3.6-Windows.zip` | `Chino.Docker.design-2.3.6-Windows.zip` |
-| `outputs/Chino Docker design-2.3.6-GitHub-source.zip` | `Chino.Docker.design-2.3.6-source.zip` |
+| `outputs/Chino Docker design-Setup.exe` | `Chino.Docker.design-2.3.7-Setup.exe` |
+| `outputs/Chino Docker design-2.3.7-Windows.zip` | `Chino.Docker.design-2.3.7-Windows.zip` |
+| `outputs/Chino Docker design-2.3.7-GitHub-source.zip` | `Chino.Docker.design-2.3.7-source.zip` |
 
 每次重建 Windows ZIP 后，使用同一次生成的 `updates/release.json` 和源码包。请保留 Windows ZIP 的原始字节与上表所列附件名，以便旧版客户端验证并下载。
 
