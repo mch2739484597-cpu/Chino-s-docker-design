@@ -51,8 +51,9 @@ internal sealed class DesktopPositions {
     // Reject that transient map only on a complete, same-items migration.
     internal bool AllMovedToPrimary(IEnumerable<string> names){
         if(saved.Count<2||saved.Values.Any(e=>e.Screen==""||e.Added))return false;
-        return saved.Count==names.Count()&&names.All(saved.ContainsKey);
+        return SameItems(names);
     }
+    internal bool SameItems(IEnumerable<string> names){return saved.Count==names.Count()&&names.All(saved.ContainsKey);}
     internal void Save(string path){
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         var temp=path+".tmp";
@@ -95,7 +96,9 @@ internal sealed class DesktopPositions {
                 // Removing an appbar alone can change GetSpacing().Y (e.g.
                 // 103 to 98) without changing the scale of a single icon.
                 double ratio=(double)step.X/entry.Step.X;
-                bool scaled=step.X!=entry.Step.X&&step.Y!=entry.Step.Y&&Math.Abs((double)step.Y/entry.Step.Y-ratio)<ratio*.1;
+                // Explorer can redistribute a few pixels on both axes when
+                // an appbar leaves. This is not an icon-size or DPI change.
+                bool scaled=Math.Abs(1-ratio)>.05&&step.Y!=entry.Step.Y&&Math.Abs((double)step.Y/entry.Step.Y-ratio)<ratio*.1;
                 exact=!entry.Added&&!scaled;
                 if(scaled){
                     target=new Point(area.Left+(int)Math.Round(entry.Offset.X*ratio),
@@ -106,7 +109,7 @@ internal sealed class DesktopPositions {
                 area=screens.Values.FirstOrDefault(r=>r.Contains(target));
                 if(area.IsEmpty)area=primary;
             }
-            if(!area.Contains(target)||target.X+step.X/3>=area.Right||target.Y+step.Y/3>=area.Bottom||
+            if(!area.Contains(target)||(!exact&&(target.X+step.X/3>=area.Right||target.Y+step.Y/3>=area.Bottom))||
                 (exact?used.Contains(target):Occupied(used,target,step))){
                 waiting.Add(new KeyValuePair<string,Rectangle>(pair.Key,area));continue;
             }

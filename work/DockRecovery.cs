@@ -10,6 +10,13 @@ using System.Threading;
 public static class DockRecovery {
     internal const string Helper="ChinoDesktopRecovery.exe";
     static Process monitor;
+    // A leftover file alone is not permission to restore an older session.
+    // The helper keeps this per-session signal alive after the owner exits.
+    static EventWaitHandle layout;
+    internal static bool LayoutArmed {
+        get{return layout!=null&&layout.WaitOne(0);}
+        set{if(layout!=null){if(value)layout.Set();else layout.Reset();}}
+    }
 
     static void Release(object value){
         if(value!=null&&Marshal.IsComObject(value))Marshal.ReleaseComObject(value);
@@ -49,6 +56,7 @@ public static class DockRecovery {
         using(var data=response.CreateViewAccessor()){
             try{
                 string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,Helper);
+                layout=new EventWaitHandle(false,EventResetMode.ManualReset,name+".layout");
                 LaunchFromExplorer(path,"--restore "+pid+" "+token);
                 if(!ready.WaitOne(6500))return false;
                 var child=Process.GetProcessById(data.ReadInt32(0));
@@ -67,6 +75,7 @@ public static class DockRecovery {
         try{
             using(var owner=Process.GetProcessById(pid))
             using(var ready=EventWaitHandle.OpenExisting(name+".ready"))
+            using(var signal=EventWaitHandle.OpenExisting(name+".layout"))
             using(var response=MemoryMappedFile.OpenExisting(name))
             using(var data=response.CreateViewAccessor())
             using(var undo=EventWaitHandle.OpenExisting("Local\\LumaDock.AutoHide."+pid))
@@ -74,6 +83,7 @@ public static class DockRecovery {
                 if(!string.Equals(owner.MainModule.FileName,Assembly.GetExecutingAssembly().Location,StringComparison.OrdinalIgnoreCase))return 2;
                 try{if(!lease.WaitOne(5000))return 3;}catch(AbandonedMutexException){}
                 try{
+                    layout=signal;
                     data.Write(0,Process.GetCurrentProcess().Id);
                     ready.Set();owner.WaitForExit();
                     RunLog.Initialize();

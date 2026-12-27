@@ -43,14 +43,16 @@ internal static class FullscreenSession {
         return (Desktop.GetWindowLong(window,-16)&resizeAndMaximize)!=resizeAndMaximize &&
                !WindowFrame.RestoresMaximized(window);
     }
+    internal static bool MaximizedFrame(IntPtr window){
+        const int resizeAndMaximize=0x40000|0x10000;
+        return Desktop.IsZoomed(window)||(Desktop.GetWindowLong(window,-16)&resizeAndMaximize)==resizeAndMaximize;
+    }
     internal static bool AllowsTaskbarReveal(IntPtr window){
         if(DesktopIcons.Exclusive(window)||ForegroundGameCoversMonitor(window))return false;
         if(!NativePresentation(window))return true;
         // A maximized custom frame can cover every monitor pixel. The historical
         // presentation flag may also survive briefly after leaving real full screen.
-        if(Desktop.IsZoomed(window))return true;
-        const int resizeAndMaximize=0x40000|0x10000;
-        return (Desktop.GetWindowLong(window,-16)&resizeAndMaximize)==resizeAndMaximize;
+        return MaximizedFrame(window);
     }
     internal static bool ForegroundGameCoversMonitor(IntPtr window){
         if(window==IntPtr.Zero||System.Threading.Interlocked.CompareExchange(ref foregroundGame,IntPtr.Zero,IntPtr.Zero)!=window)return false;

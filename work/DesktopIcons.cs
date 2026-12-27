@@ -45,8 +45,29 @@ internal sealed class DesktopIcons : IDisposable {
     bool muteHeld;
     readonly MouseCallback winKeyCallback;
     IntPtr keyHook;
-    int heldWin,nativeWin;
-    bool chord,maskedWin;
+    // Both Win keys share a gesture. Repeats and a change of foreground
+    // between down and up must not change the owner or turn a chord into a tap.
+    sealed class WinPress {
+        int keys;
+        internal bool Native,Chord;
+        internal bool Active{get{return keys!=0;}}
+        internal bool Held{get{return Active&&!Native;}}
+        internal void Reset(){keys=0;}
+        static int Bit(int key){return key==0x5b?1:2;}
+        internal void Down(int key,bool native,bool modified){
+            int bit=Bit(key);
+            if(!Active){Native=native;Chord=modified;}
+            else if((keys&bit)==0)Chord=true;
+            keys|=bit;
+        }
+        internal bool Up(int key){
+            int bit=Bit(key);
+            if((keys&bit)==0)return false;
+            keys&=~bit;
+            return !Active&&!Native&&!Chord;
+        }
+    }
+    readonly WinPress winPress=new WinPress();
     bool overviewTab;
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     static IntPtr exclusiveGame,queriedForeground;
@@ -76,41 +97,77 @@ internal sealed class DesktopIcons : IDisposable {
         return (Desktop.GetWindowLong(h,-16)&0xc00000)!=0xc00000&&
             r.Left<=b.Left+1&&r.Right>=b.Right-1&&r.Top<=b.Top+1&&r.Bottom>=b.Bottom-1;
     }
-    static void MaskShellTap(){Desktop.keybd_event(0xe8,0,0,RemapTag);Desktop.keybd_event(0xe8,0,2,RemapTag);}
+    // A maximized, custom-drawn desktop window can cover every monitor
+    // pixel. Decide at key-down, before the next foreground poll can run.
+    static bool UseNativeWinKey(IntPtr window){
+        if(window==IntPtr.Zero)return false;
+        if(Exclusive(window)||FullscreenSession.ForegroundGameCoversMonitor(window))return true;
+        return !FullscreenSession.MaximizedFrame(window)&&Fullscreen(window);
+    }
+    static void MaskShellTap(){Desktop.keybd_event(MenuSignal,0,0,RemapTag);Desktop.keybd_event(MenuSignal,0,2,RemapTag);}
     const int StartHotkey=0x4c31;
     const byte MenuSignal=0xe8;
+    [StructLayout(LayoutKind.Sequential)]struct KeyboardInput{
+        public ushort Key,Scan;
+        public uint Flags,Time;
+        public UIntPtr Tag;
+    }
+    // INPUT includes the larger mouse union member on both x86 and x64.
+    [StructLayout(LayoutKind.Explicit)]struct InputData{
+        [FieldOffset(0)]public KeyboardInput Keyboard;
+        [FieldOffset(0)]public MouseEvent Mouse;
+    }
+    [StructLayout(LayoutKind.Sequential)]struct Input{
+        public uint Type;
+        public InputData Data;
+        public Input(int key,int scan,uint flags){
+            Type=1;
+            Data=new InputData{Keyboard=new KeyboardInput{Key=(ushort)key,Scan=(ushort)scan,Flags=flags,Tag=RemapTag}};
+        }
+    }
+    [DllImport("user32.dll")]static extern uint SendInput(uint count,Input[] inputs,int size);
+    static Input[] TapRelease(int key,int scan){
+        const uint extended=1,up=2;
+        return new[]{new Input(MenuSignal,0,0),new Input(MenuSignal,0,up),new Input(key,scan,extended|up)};
+    }
+    // Explorer has already received Win-down. Only replace a *bare* release
+    // after the neutral key and the matching Win-up have been queued together.
+    // A blocked or partial injection must let the real release through.
+    static bool MaskRelease(int key,int scan){
+        var inputs=TapRelease(key,scan);
+        return SendInput((uint)inputs.Length,inputs,Marshal.SizeOf(typeof(Input)))==inputs.Length;
+    }
     bool registeredSignal,startPending;
-    int pendingTap;
-    async void DispatchStart(bool masked){
-        if(!DockEnabled)return;
-        if(!registeredSignal){toggleStart();return;}
-        int tap=++pendingTap;
-        // Waiting for the physical release keeps this signal outside the Win chord.
+    int pendingTap,signalTap;
+    bool CurrentTap(int tap){return DockEnabled&&tap==System.Threading.Volatile.Read(ref pendingTap);}
+    void CancelTap(){System.Threading.Interlocked.Increment(ref pendingTap);}
+    async void DispatchStart(int tap,bool masked){
+        if(!CurrentTap(tap))return;
+        // The focus hotkey must be sent outside the Win chord.
         for(int i=0;i<8&&(Desktop.GetAsyncKeyState(0x5b)<0||Desktop.GetAsyncKeyState(0x5c)<0);i++)
             await System.Threading.Tasks.Task.Delay(5);
-        // A complete tap already queued before our timer fired can open the shell
-        // after Win-up. Let that activation finish before Windows grants Dock focus.
         if(!masked){
-            for(int i=0;i<20&&!ShellBars.StartIsForeground();i++){
-                if(tap!=pendingTap||!DockEnabled)return;
+            RunLog.Event("menu.win-release.fallback");
+            for(int i=0;i<20&&CurrentTap(tap)&&!ShellBars.StartIsForeground();i++)
                 await System.Threading.Tasks.Task.Delay(15);
-            }
-            if(tap!=pendingTap||!DockEnabled)return;
-            if(ShellBars.StartIsForeground()){
-                ShellBars.DismissNativeStart();
-                for(int i=0;i<18&&ShellBars.StartIsForeground();i++)await System.Threading.Tasks.Task.Delay(12);
-            }
         }
-        if(tap!=pendingTap||!DockEnabled)return;
-        startPending=true;
-        Desktop.keybd_event(MenuSignal,0,0,RemapTag);Desktop.keybd_event(MenuSignal,0,2,RemapTag);
+        if(!CurrentTap(tap))return;
+        if(ShellBars.StartIsForeground()){
+            ShellBars.DismissNativeStart();
+            for(int i=0;i<18&&CurrentTap(tap)&&ShellBars.StartIsForeground();i++)
+                await System.Threading.Tasks.Task.Delay(12);
+        }
+        if(!CurrentTap(tap))return;
+        if(!registeredSignal){toggleStart();return;}
+        signalTap=tap;startPending=true;
+        MaskShellTap();
         await System.Threading.Tasks.Task.Delay(100);
-        if(tap==pendingTap&&startPending){startPending=false;if(DockEnabled)toggleStart();}
+        if(signalTap==tap&&startPending){startPending=false;if(CurrentTap(tap))toggleStart();}
     }
     IntPtr OnStartSignal(IntPtr h,int msg,IntPtr wp,IntPtr lp,ref bool handled){
         if(msg==0x312&&wp.ToInt32()==StartHotkey){
             handled=true;
-            if(startPending){startPending=false;if(DockEnabled)toggleStart();}
+            if(startPending){startPending=false;if(CurrentTap(signalTap))toggleStart();}
         }
         return IntPtr.Zero;
     }
@@ -125,33 +182,45 @@ internal sealed class DesktopIcons : IDisposable {
             if(key.Tag!=RemapTag){
                 bool down=msg.ToInt32()==0x100||msg.ToInt32()==0x104;
                 bool win=key.Key==0x5b||key.Key==0x5c;
-                if(win||down&&(key.Key==0x1b&&Desktop.GetAsyncKeyState(0x11)<0||heldWin!=0||nativeWin!=0))
+                if(win||down&&(key.Key==0x1b&&Desktop.GetAsyncKeyState(0x11)<0||winPress.Active))
                     System.Threading.Interlocked.Exchange(ref shellShortcutAt,DateTime.UtcNow.Ticks);
-                // Decide on the first down. The foreground can change while Win is held.
                 if(win){
-                    int bit=key.Key==0x5b?1:2;
-                    if(down&&heldWin==0&&(nativeWin&bit)==0&&Fullscreen(Desktop.GetForegroundWindow()))nativeWin|=bit;
-                    if((nativeWin&bit)!=0){
-                        if(!down)nativeWin&=~bit;
-                        return CallNextHookEx(keyHook,code,msg,data);
+                    if(down){
+                        // A secure desktop switch may have consumed the last up.
+                        // This hook sees the async state *before* the new down.
+                        if(winPress.Active&&Desktop.GetAsyncKeyState(0x5b)>=0&&Desktop.GetAsyncKeyState(0x5c)>=0)
+                            winPress.Reset();
+                        bool firstDown=!winPress.Active;
+                        if(firstDown)CancelTap();
+                        bool native=firstDown&&(!DockEnabled||UseNativeWinKey(Desktop.GetForegroundWindow()));
+                        bool modified=firstDown&&(Desktop.GetAsyncKeyState(0x10)<0||Desktop.GetAsyncKeyState(0x11)<0||Desktop.GetAsyncKeyState(0x12)<0);
+                        winPress.Down(key.Key,native,modified);
+                        if(firstDown&&!native)InterruptLaunch();
+                    }else if(winPress.Up(key.Key)&&DockEnabled){
+                        int tap=System.Threading.Volatile.Read(ref pendingTap);
+                        bool masked=MaskRelease(key.Key,key.Scan);
+                        source.Dispatcher.BeginInvoke(new Action(()=>DispatchStart(tap,masked)));
+                        if(masked)return new IntPtr(1);
                     }
+                    return CallNextHookEx(keyHook,code,msg,data);
                 }
-                if(key.Key==9&&!overviewTab&&(nativeWin!=0||Fullscreen(Desktop.GetForegroundWindow())))
+                if(down&&winPress.Held)winPress.Chord=true;
+                if(key.Key==9&&!overviewTab&&(winPress.Active?winPress.Native:Fullscreen(Desktop.GetForegroundWindow())))
                     return CallNextHookEx(keyHook,code,msg,data);
                 if(down)InterruptLaunch();
                 if(down&&(key.Key==0x5d||(key.Key==0x79&&Desktop.GetAsyncKeyState(0x10)<0)))StartMenu(Desktop.GetForegroundWindow());
                 if(watchingMenu&&!down&&(key.Key==13||key.Key==32||(key.Key>=0x30&&key.Key<=0x5a)))NotifyMenu(DesktopMenuSelected);
                 if(key.Key==9 && !down && overviewTab){overviewTab=false;return new IntPtr(1);}
                 if(DockEnabled && key.Key==9 && down && OverviewRequested!=null &&
-                   Desktop.GetAsyncKeyState(0x11)>=0 && (heldWin!=0 || (key.Flags&0x20)!=0 || Desktop.GetAsyncKeyState(0x12)<0)){
+                   Desktop.GetAsyncKeyState(0x11)>=0 && (winPress.Held || (key.Flags&0x20)!=0 || Desktop.GetAsyncKeyState(0x12)<0)){
                     if(!overviewTab){
-                        int direction=heldWin!=0?0:Desktop.GetAsyncKeyState(0x10)<0?-1:1;
-                        overviewTab=true;chord=true;MaskShellTap();
+                        int direction=winPress.Held?0:Desktop.GetAsyncKeyState(0x10)<0?-1:1;
+                        overviewTab=true;MaskShellTap();
                         source.Dispatcher.BeginInvoke(new Action(()=>OverviewRequested(direction)));
                     }
                     return new IntPtr(1);
                 }
-                if(BarEnabled && volumeKey!=null && key.Key>=0xad && key.Key<=0xaf && heldWin==0){
+                if(BarEnabled && volumeKey!=null && key.Key>=0xad && key.Key<=0xaf && !winPress.Held){
                     if(down && (key.Key!=0xad || !muteHeld)){
                         // The sink queues to the audio worker. Never wait on the Dock dispatcher.
                         try{volumeKey(key.Key);}
@@ -160,26 +229,6 @@ internal sealed class DesktopIcons : IDisposable {
                     if(key.Key==0xad)muteHeld=down;
                     return new IntPtr(1);
                 }
-                if(DockEnabled&&(key.Key==0x5b||key.Key==0x5c)){
-                    if(down && heldWin==0){
-                        heldWin=key.Key;maskedWin=false;chord=Desktop.GetAsyncKeyState(0x10)<0||Desktop.GetAsyncKeyState(0x11)<0||Desktop.GetAsyncKeyState(0x12)<0;
-                        // Explorer must see Win-down before the neutral key masks its bare-Win menu.
-                        var mask=new DispatcherTimer(DispatcherPriority.Send,mouseLoop){Interval=TimeSpan.FromMilliseconds(5)};
-                        int pressed=key.Key;
-                        mask.Tick+=(s,e)=>{
-                            if(heldWin==pressed&&Desktop.GetAsyncKeyState(pressed)<0&&!chord){MaskShellTap();maskedWin=true;}
-                            mask.Stop();
-                        };
-                        mask.Start();
-                    }else if(!down && heldWin==key.Key){
-                        heldWin=0;
-                        if(!chord){
-                            // Cancel Explorer's bare-Win action while preserving normal Win chords.
-                            bool masked=maskedWin;
-                            source.Dispatcher.BeginInvoke(new Action(()=>DispatchStart(masked)));
-                        }
-                    }
-                }else if(down && heldWin!=0)chord=true;
             }
         }
         return CallNextHookEx(keyHook,code,msg,data);
@@ -224,9 +273,13 @@ internal sealed class DesktopIcons : IDisposable {
             var thread=new System.Threading.Thread(delegate(){
                 mouseLoop=Dispatcher.CurrentDispatcher;
                 hook=SetWindowsHookEx(14,callback,GetModuleHandle(null),0);registered=hook!=IntPtr.Zero;
-                if(registered && toggleStart!=null)keyHook=SetWindowsHookEx(13,winKeyCallback,GetModuleHandle(null),0);
+                if(toggleStart!=null)keyHook=SetWindowsHookEx(13,winKeyCallback,GetModuleHandle(null),0);
                 ready.Set();
-                if(registered){Dispatcher.Run();if(keyHook!=IntPtr.Zero)UnhookWindowsHookEx(keyHook);UnhookWindowsHookEx(hook);}
+                if(registered||keyHook!=IntPtr.Zero){
+                    Dispatcher.Run();
+                    if(keyHook!=IntPtr.Zero)UnhookWindowsHookEx(keyHook);
+                    if(registered)UnhookWindowsHookEx(hook);
+                }
             });thread.IsBackground=true;thread.Start();ready.WaitOne();
         }
     }
@@ -292,6 +345,10 @@ internal sealed class DesktopIcons : IDisposable {
                 if(cached==null||cached.Window!=root){hotButton=null;ProbeButton(root,point);}
             }
         }
+        if(code>=0&&(msg==0x201||msg==0x204||msg==0x207)){
+            CancelTap();
+            if(winPress.Held)winPress.Chord=true;
+        }
         if(code>=0&&msg==0x204){
             var p=((MouseEvent)Marshal.PtrToStructure(data,typeof(MouseEvent))).Position;
             StartMenu(GetAncestor(WindowFromPoint(p),2));
@@ -329,7 +386,6 @@ internal sealed class DesktopIcons : IDisposable {
                 }
             }
             if(PressStarted!=null)PressStarted(root);
-            if(heldWin!=0)chord=true;
             source.Dispatcher.BeginInvoke(new Action(()=>{if(PointerDown!=null)PointerDown(root);if(DockEnabled)Click(p,time);}));
         }
         if(code>=0 && msg==0x202 && desktopPress){
@@ -456,9 +512,9 @@ internal sealed class DesktopIcons : IDisposable {
         if(list!=IntPtr.Zero && RecoverOwned(list,pid))ShowWindow(list,8);
     }
     public void Dispose(){
-        ++pendingTap;startPending=false;
+        DockEnabled=false;CancelTap();startPending=false;
         if(registeredSignal){Desktop.UnregisterHotKey(dockHandle,StartHotkey);source.RemoveHook(OnStartSignal);registeredSignal=false;}
         RestoreVisibility();
-        if(registered)mouseLoop.BeginInvokeShutdown(DispatcherPriority.Send);
+        if(registered||keyHook!=IntPtr.Zero)mouseLoop.BeginInvokeShutdown(DispatcherPriority.Send);
     }
 }

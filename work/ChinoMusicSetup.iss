@@ -19,7 +19,7 @@ UsePreviousLanguage=no
 WizardStyle=modern
 CloseApplications=no
 RestartApplications=no
-OutputDir=..\outputs\v2.3.7
+OutputDir=..\outputs\v2.3.8
 OutputBaseFilename=Chino.NetEase.3.1.45.x64.Setup
 MinVersion=10.0
 
