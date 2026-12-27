@@ -18,7 +18,7 @@ using Imaging=System.Drawing.Imaging;
 
 // Explorer keeps the real input surface. Its painted pixels are hidden while
 // a transparent WPF window shows the complete icon grid on the shared glass.
-internal sealed class TrayGlass : IDisposable {
+internal sealed partial class TrayGlass : IDisposable {
     const int Layered=0x80000;
     const string Mark="LumaDock.TrayGlassLayer";
     [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr w,out uint key,out byte alpha,out uint flags);
@@ -96,12 +96,16 @@ internal sealed class TrayGlass : IDisposable {
     internal bool Ready{get{return !first&&Active;}}
     internal static void Restore(IntPtr w){
         if(w==IntPtr.Zero)return;
-        var kind=Desktop.RemoveProp(w,Mark).ToInt32();
-        if(kind==1)Desktop.SetWindowLong(w,-20,Desktop.GetWindowLong(w,-20)&~Layered);
+        var kind=Desktop.GetProp(w,Mark).ToInt32();
+        if(kind==1){
+            Desktop.SetWindowLong(w,-20,Desktop.GetWindowLong(w,-20)&~Layered);
+            if((Desktop.GetWindowLong(w,-20)&Layered)==0)Desktop.RemoveProp(w,Mark);
+        }
         if(kind==2){
-            uint key=(uint)Desktop.RemoveProp(w,Mark+"Key").ToInt64(),flags=(uint)Desktop.RemoveProp(w,Mark+"Flags").ToInt64();
-            byte alpha=(byte)Desktop.RemoveProp(w,Mark+"Alpha").ToInt32();
-            Desktop.SetLayeredWindowAttributes(w,key,alpha,flags);
+            uint key=(uint)Desktop.GetProp(w,Mark+"Key").ToInt64(),flags=(uint)Desktop.GetProp(w,Mark+"Flags").ToInt64();
+            byte alpha=(byte)Desktop.GetProp(w,Mark+"Alpha").ToInt32();
+            if(Desktop.SetLayeredWindowAttributes(w,key,alpha,flags))
+                foreach(string suffix in new[]{"","Key","Flags","Alpha"})Desktop.RemoveProp(w,Mark+suffix);
         }
     }
     internal static bool Suppress(IntPtr w){
@@ -214,7 +218,7 @@ internal sealed class TrayGlass : IDisposable {
         else frame.Child=new TextBlock{Text="正在读取托盘图标…",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
     }
     internal void Retry(Action retry){
-        if(frame==null)View(Destination((int)(165*dpi),(int)(52*dpi)));
+        View(Destination((int)(165*dpi),(int)(52*dpi)));
         frame.Child=QuickControls.ActionButton("重新读取托盘图标",retry);Reveal();
     }
     internal void UpdateBounds(IntPtr native,Drawing.Rectangle rect){
@@ -241,10 +245,11 @@ internal sealed class TrayGlass : IDisposable {
     }
     internal void Retract(){
         if(disposed||closing)return;
-        closing=true;timer.Stop();
+        closing=true;timer.Stop();StopReader();
         if(window!=null){if(window.IsVisible)Frost.Retract(window);else window.Close();}
     }
     internal IntPtr DetachNative(){
+        StopReader();
         var native=tray;tray=IntPtr.Zero;return native;
     }
     internal void ReleaseNative(){
@@ -337,7 +342,9 @@ internal sealed class TrayGlass : IDisposable {
         if(!Desktop.IsWindowVisible(tray)){ReleaseNative();Retract();return;}
         // This deadline also runs when UI Automation or PrintWindow is
         // blocked, or when the shared capture worker is still occupied.
-        if(age.ElapsedMilliseconds-lastComplete>=(first?950:3000)){UseNative();return;}
+        if(age.ElapsedMilliseconds-lastComplete>=(first?950:3000)){
+            RunLog.Event("tray.capture.fallback",first?"first":"refresh");UseNative();return;
+        }
         var p=System.Windows.Forms.Cursor.Position;p.Offset(-bounds.X,-bounds.Y);
         if(last!=null){
             var r=last.Boxes.Find(box=>Drawing.Rectangle.Inflate(box,box.Height/3,box.Height/3).Contains(p));
@@ -347,12 +354,21 @@ internal sealed class TrayGlass : IDisposable {
                 hover.Width=r.Width/dpi;hover.Height=r.Height/dpi;Canvas.SetTop(hover,r.Top/dpi);Canvas.SetLeft(hover,r.Left/dpi);
             }
         }
-        if(busy||age.ElapsedMilliseconds<nextScan||!captureSlot.Wait(0))return;
+        if(busy||age.ElapsedMilliseconds<nextScan)return;
+        bool local=reader==null&&captureSlot.Wait(0);
+        if(!local&&reader==null){
+            // Give an in-flight capture from a recent dismissal time to finish.
+            // A stuck UIA/PrintWindow call must not disable every future open.
+            if(age.ElapsedMilliseconds<120||ShellBars.TrayHandle()!=tray||!readerSlot.Wait(0))return;
+            reader=new CaptureReader();
+            RunLog.Event("tray.capture.isolated");
+        }
         busy=true;
         try{
             var reusable=first&&cachedTray==tray?cache:null;
             var captureBounds=bounds;var native=tray;int ticket=layoutVersion;
-            var candidate=await Task.Run(()=>Read(native,captureBounds,reusable));
+            var isolated=reader;
+            var candidate=await Task.Run(()=>local?Read(native,captureBounds,reusable):isolated.Capture(native,captureBounds));
             if(closing||disposed||native!=tray||ticket!=layoutVersion)return;
             if(candidate!=null&&!Matches(native,captureBounds))candidate=null;
             if(candidate!=null && (candidate==reusable||candidate.Agrees(pending))){
@@ -362,6 +378,9 @@ internal sealed class TrayGlass : IDisposable {
             }
             pending=candidate;
             nextScan=age.ElapsedMilliseconds+(first||candidate!=null&&last!=candidate?32:680);
-        }catch(Exception){nextScan=age.ElapsedMilliseconds+120;}finally{busy=false;captureSlot.Release();}
+        }catch(Exception error){
+            if(Active&&!local){RunLog.Error("tray.capture.worker",error);UseNative();}
+            nextScan=age.ElapsedMilliseconds+120;
+        }finally{busy=false;if(local)captureSlot.Release();}
     }
 }
