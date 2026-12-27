@@ -194,13 +194,82 @@ internal static class NativeCoexistenceTests {
     }
     [DllImport("user32")]static extern bool ShowWindow(IntPtr window,int cmd);
     [DllImport("user32")]static extern bool IsIconic(IntPtr window);
+    // No SendInput calls on the user's desktop. Check the exact native
+    // records, gesture state and real launcher independently.
+    static void StartKeys(Type icons){
+        var gesture=icons.GetNestedType("WinPress",Members);
+        var press=Activator.CreateInstance(gesture,true);
+        Action<int,bool,bool> down=(key,native,modified)=>gesture.GetMethod("Down",Members).Invoke(press,new object[]{key,native,modified});
+        Func<int,bool> up=key=>(bool)gesture.GetMethod("Up",Members).Invoke(press,new object[]{key});
+        foreach(int key in new[]{0x5b,0x5c}){
+            down(key,false,false);
+            Check(up(key)&&!up(key),"Bare tap did not dispatch exactly once");
+            down(key,false,false);down(key,true,false);
+            Check(up(key),"Foreground change stole a held Win key");
+            down(key,true,false);down(key,false,false);
+            Check(!up(key),"Native Win key changed owner on repeat");
+            down(key,true,false);gesture.GetMethod("Reset",Members).Invoke(press,null);
+            down(key,false,false);Check(up(key),"Missing release left the next tap in native mode");
+            down(key,false,true);Check(!up(key),"Preexisting modifier treated as Win alone");
+            down(key,false,false);gesture.GetField("Chord",Members).SetValue(press,true);
+            Check(!up(key),"Win chord treated as a tap");
+            int other=key==0x5b?0x5c:0x5b;
+            down(key,false,false);down(other,false,false);
+            Check(!up(key)&&!up(other),"Two Windows keys triggered Start");
+            var events=(Array)icons.GetMethod("TapRelease",Members).Invoke(null,new object[]{key,key});
+            var input=events.GetType().GetElementType();
+            bool wide=IntPtr.Size==8;
+            int size=Marshal.SizeOf(input),offset=wide?8:4;
+            Check(events.Length==3&&size==(wide?40:28),"Incorrect native INPUT size");
+            var addr=Marshal.AllocHGlobal(size);
+            try{
+                for(int i=0;i<3;i++){
+                    Marshal.StructureToPtr(events.GetValue(i),addr,false);
+                    Check(Marshal.ReadInt32(addr)==1&&Marshal.ReadInt16(addr,offset)==(i==2?key:0xe8)&&
+                          Marshal.ReadInt16(addr,offset+2)==(i==2?key:0)&&
+                          Marshal.ReadInt32(addr,offset+4)==new[]{0,2,3}[i]&&
+                          Marshal.ReadIntPtr(addr,offset+(wide?16:12)).ToInt64()==0x4c554d41L,
+                          "Unexpected Win release sequence at "+i);
+                }
+            }finally{Marshal.FreeHGlobal(addr);}
+        }
+        Console.WriteLine("PASS left/right Win, repeat, native, chord, both keys and ordered "+(IntPtr.Size*8)+"-bit INPUT sequence");
+    }
+    static void StartWindow(Window dock){
+        var type=dock.GetType();
+        var start=type.GetMethod("OpenStartFromKey",Members);
+        var launcher=type.GetField("launcher",Members);
+        type.GetField("loadingCatalog",Members).SetValue(dock,true);
+        try{
+            start.Invoke(dock,null);
+            var window=(Window)launcher.GetValue(dock);
+            Check(window!=null&&window.IsVisible&&window.Title=="Chino Docker design 开始","Win did not show the custom Start menu");
+            start.Invoke(dock,null);
+            Check(!window.IsVisible||!window.IsHitTestVisible,"Second Win did not dismiss Start");
+            Console.WriteLine("PASS custom Start window opens and toggles closed");
+        }finally{
+            type.GetMethod("CloseLauncher",Members).Invoke(dock,null);
+            type.GetField("loadingCatalog",Members).SetValue(dock,false);
+        }
+    }
     static void CustomWindows(Assembly asm,TrayThread shell,Drawing.Rectangle monitor,Drawing.Rectangle visible,Drawing.Rectangle hidden){
+        var icons=asm.GetType("DesktopIcons",true);
+        StartKeys(icons);
+        Func<IntPtr,bool> nativeKey=h=>(bool)icons.GetMethod("UseNativeWinKey",Members).Invoke(null,new object[]{h});
         var session=asm.GetType("FullscreenSession",true);
         Func<IntPtr,bool> canReveal=h=>{
             session.GetMethod("Observe",Members).Invoke(null,new object[]{h});
             return (bool)session.GetMethod("AllowsTaskbarReveal",Members).Invoke(null,new object[]{h});
         };
         var chat=Fixture("Chrome_WidgetWin_1",0x15070000,monitor);
+        Check(!nativeKey(chat),"Maximized custom frame yielded Win before foreground polling");
+        var qt=Fixture("Qt6QWindowIcon",0x90050000,monitor);
+        try{
+            Check((bool)icons.GetMethod("Fullscreen",Members).Invoke(null,new object[]{qt})&&!nativeKey(qt),
+                "A screen-sized resizable chat window yielded Win to Explorer");
+            Place(qt,new Drawing.Rectangle(monitor.Left+50,monitor.Top+50,500,360));
+            Check(!nativeKey(qt),"Normal chat window yielded Win to Explorer");
+        }finally{DestroyWindow(qt);}
         try{
             Check(IsZoomed(chat)&&canReveal(chat),"Maximized ChatGPT-style app mistaken for a presentation");
             Native(SetWindowPos(chat,new IntPtr(-1),0,0,0,0,0x13),"Put test app in topmost band");
@@ -208,9 +277,11 @@ internal static class NativeCoexistenceTests {
         }finally{DestroyWindow(chat);}
         var game=Fixture("ChinoTestPresentation",0x90000000,monitor);
         try{
+            Check(nativeKey(game),"A real presentation lost native Win handling");
             Check(!canReveal(game),"Borderless presentation should retain its physical edge");
             // Leave presentation but keep monitor-sized custom client geometry.
             SetWindowLong(game,-16,GetWindowLong(game,-16)|0x40000|0x10000);
+            Check(!nativeKey(game),"Old presentation state stole Win after leaving full screen");
             Check(canReveal(game),"Recent full-screen flag suppressed an ordinary resizable window");
             var native=session.GetMethod("UseNativeSwitch",Members);
             Check((bool)native.Invoke(null,new object[]{game}),"Changed non-minimized presentation policy");
@@ -224,6 +295,8 @@ internal static class NativeCoexistenceTests {
         finally{DestroyWindow(game);}
         var desktop=Fixture("Progman",0x90000000,monitor);
         try{
+            Check(!nativeKey(desktop),"Desktop yielded Win to Explorer");
+            Console.WriteLine("PASS Win routing on desktop, maximized and resizable chat frames, native presentation and transition");
             Check(canReveal(desktop),"Desktop must permit native taskbar reveal");
             HoverLifecycle(asm,shell,desktop,monitor,visible,hidden,0);
         }finally{DestroyWindow(desktop);}
@@ -360,6 +433,7 @@ internal static class NativeCoexistenceTests {
             type.GetField("features",Members).SetValue(dock,flags);
             try{
                 dock.Show();Pump(250);
+                StartWindow(dock);
                 var hwnd=new WindowInteropHelper(dock).Handle;
                 CheckMotion(MotionSamples(dock,hwnd,tray,visible),-(height-2));
                 var shelf=(Drawing.Rectangle)type.GetMethod("RestingShelfBounds",Members).Invoke(dock,null);

@@ -122,7 +122,102 @@ class DesktopLayoutRestoreTests {
         Check(Plan(restore,"Verify",4,single,current,null,step)==-1&&!(bool)verified.GetValue(restore),"late Explorer movement ignored");
         var small=new Rectangle(0,0,80,72);
         var before=(Point[])current.Clone();
-        Check(Plan(Open(folder),"Restore",0,small,current)==-1&&current.SequenceEqual(before),"partially applied impossible layout");
+        Check(Plan(Open(folder),"Restore",0,small,current)==4&&current.SequenceEqual(before),"overfull desktop lost Windows flags or received a partial layout");
+        Check(Plan(restore,"Verify",4,single,current,null,step)==-1&&!(bool)verified.GetValue(restore),"stale verification result");
+    }
+    static void Interrupted(string folder){
+        var owner=Open(folder);
+        var current=At(single);
+        Plan(owner,"Capture",5,single,current);
+        Plan(owner,"Layout",5,single,current);
+        var dockGrid=(Point[])current.Clone();
+        // An interrupted exit left exactly the previously computed grid.
+        var resumed=Open(folder);
+        Check(Plan(resumed,"Capture",0,single,current)==0&&current.SequenceEqual(dockGrid),"resume moved icons during capture");
+        Check(Plan(resumed,"Restore",0,single,current)==5&&current.SequenceEqual(manual),"resumed session forgot pre-Dock arrangement");
+        // A new manual placement or change of flags must win over the leftover file.
+        current=(Point[])dockGrid.Clone();current[2]=new Point(761,235);
+        var newer=(Point[])current.Clone();
+        var fresh=Open(folder);
+        Plan(fresh,"Capture",0,single,current);
+        Plan(fresh,"Layout",0,single,current);
+        Check(Plan(Open(folder),"Restore",0,single,current)==0&&current.SequenceEqual(newer),"stale snapshot overwrote a manual move");
+        Plan(Open(folder),"Capture",4,single,dockGrid);
+        Check(Plan(Open(folder),"Restore",0,single,current)==4&&current.SequenceEqual(dockGrid),"restored obsolete Windows options");
+    }
+    static void GuardCapture(string folder){
+        var path=Path.Combine(folder,"desktop-session-v2.bin");
+        var owner=Open(folder);
+        var current=At(single);
+        Check(Plan(owner,"Layout",5,single,current)==-1&&current.SequenceEqual(manual)&&!File.Exists(path),"late layout adopted a missing snapshot");
+        var disabled=Path.Combine(folder,"desktop-layout.off");
+        File.WriteAllText(disabled,"");
+        Check(Plan(owner,"Capture",5,single,current)==-1&&!File.Exists(path),"disabled feature created a backup");
+        File.Delete(disabled);
+        Plan(owner,"Capture",4,single,current);
+        var original=File.ReadAllBytes(path);
+        current[0]=new Point(-200,-200);
+        Check(Plan(owner,"Capture",0,single,current)==-1&&File.ReadAllBytes(path).SequenceEqual(original),"incomplete capture replaced a valid snapshot");
+        current=At(single);
+        Check(Plan(owner,"Capture",0,single,current,new[]{"alpha","alpha","charlie","delta"})==-1&&
+            File.ReadAllBytes(path).SequenceEqual(original),"duplicate shell ID replaced a valid snapshot");
+        Check(Plan(owner,"Capture",0,single,new Point[current.Length])==-1&&
+            File.ReadAllBytes(path).SequenceEqual(original),"placeholder points replaced a valid snapshot");
+        File.WriteAllText(disabled,"");
+        current[2]=new Point(610,275);
+        Check(Plan(owner,"Restore",0,single,current)==-1&&current[2]==new Point(610,275),"disabled feature restored stale icons");
+    }
+    static void EdgePositions(string folder){
+        var layout=Open(folder);
+        var current=At(single);
+        current[0]=new Point(single.Right-24,single.Bottom-21);
+        var expected=(Point[])current.Clone();
+        Plan(layout,"Capture",0,single,current);
+        Plan(layout,"Layout",0,single,current);
+        Plan(Open(folder),"Restore",0,single,current,null,new Point(81,74));
+        Check(current.SequenceEqual(expected),"small appbar pitch change moved a manual or edge position");
+    }
+    static void RecoveryTiming(){
+        var settle=layoutType.GetMethod("Settle",BindingFlags.NonPublic|BindingFlags.Static);
+        long now=0;
+        int repairs=0,reads=0;
+        bool applied=false;
+        Func<bool> verify=()=>{reads++;return now<750||applied;};
+        Action repair=()=>{repairs++;applied=true;};
+        Action<int> wait=delay=>now+=delay;
+        Func<long> elapsed=()=>now;
+        Check((bool)settle.Invoke(null,new object[]{verify,repair,wait,elapsed})&&now>=1800&&repairs==1&&reads>=6,
+            "deleted backup before late Explorer reflow or omitted read-back");
+        now=0;reads=repairs=0;applied=false;
+        verify=()=>{reads++;return applied;};
+        repair=()=>{repairs++;applied=now>=2700;};
+        Check((bool)settle.Invoke(null,new object[]{verify,repair,wait,elapsed})&&repairs==7&&reads==9,
+            "last recovery attempt lacked two read-backs");
+        now=0;repairs=0;
+        verify=()=>false;
+        Check(!(bool)settle.Invoke(null,new object[]{verify,repair,wait,elapsed})&&now<=4000,"unverified plan treated as success");
+        now=0;reads=0;
+        verify=()=>{reads++;now+=720;return true;};
+        Check((bool)settle.Invoke(null,new object[]{verify,repair,wait,elapsed})&&reads<=4&&now<4000,"slow COM reads exhausted helper lease");
+    }
+    static void SessionOwnership(){
+        var owner=layoutType.Assembly.GetType("DockRecovery",true);
+        var signal=owner.GetField("layout",BindingFlags.NonPublic|BindingFlags.Static);
+        var armed=owner.GetProperty("LayoutArmed",BindingFlags.NonPublic|BindingFlags.Static);
+        string name=@"Local\Chino.Layout.Test."+Guid.NewGuid().ToString("N");
+        using(var writer=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,name))
+        using(var observer=System.Threading.EventWaitHandle.OpenExisting(name)){
+            try{
+                signal.SetValue(null,writer);
+                Check(!(bool)armed.GetValue(null,null),"helper armed without a snapshot");
+                armed.SetValue(null,true,null);
+                writer.Dispose();
+                signal.SetValue(null,observer);
+                Check((bool)armed.GetValue(null,null),"helper lost snapshot ownership after exit");
+                armed.SetValue(null,false,null);
+                Check(!observer.WaitOne(0),"suspending layout failed to disarm helper");
+            }finally{signal.SetValue(null,null);}
+        }
     }
     static void FirstLayout(string folder){
         var layout=Open(folder);
@@ -197,5 +292,11 @@ class DesktopLayoutRestoreTests {
         Console.WriteLine("PASS secondary screen, spacing change, read-back verification and insufficient space");
         Isolated(Menu);
         Console.WriteLine("PASS insertion, removal, collision, sorting, manual placement and grid alignment");
+        Isolated(Interrupted);
+        Isolated(GuardCapture);
+        Isolated(EdgePositions);
+        RecoveryTiming();
+        SessionOwnership();
+        Console.WriteLine("PASS interrupted session, manual change, guarded capture, edge positions, delayed Explorer recovery and session signal");
     }
 }
