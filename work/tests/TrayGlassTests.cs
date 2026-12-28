@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -94,6 +95,97 @@ internal static class TrayGlassTests {
             Pump(240);
             Check(transform.Value.IsIdentity,"final frame settles at full scale");
         }
+    }
+    // Measure the actual WPF alpha contour, not just the dimensions of the
+    // icon bitmap. A small preview stretched onto seven rows bends the sides.
+    static void RoundEdges(object glass,string stage){
+        var window=(Window)Field(glass,"window");
+        var border=(Border)Field(glass,"frame");
+        window.UpdateLayout();
+        var dpi=VisualTreeHelper.GetDpi(border);
+        int w=(int)Math.Round(border.ActualWidth*dpi.DpiScaleX),h=(int)Math.Round(border.ActualHeight*dpi.DpiScaleY);
+        var shot=new RenderTargetBitmap(w,h,dpi.PixelsPerInchX,dpi.PixelsPerInchY,PixelFormats.Pbgra32);
+        shot.Render(border);
+        var data=new byte[w*h*4];shot.CopyPixels(data,w*4,0);
+        int inset=(int)Math.Round(4*dpi.DpiScaleX);
+        for(int corner=0;corner<4;corner++){
+            Func<int,int,byte> alpha=(x,y)=>data[4*(((corner&2)==0?y:h-1-y)*w+((corner&1)==0?x:w-1-x))+3];
+            int top=0,side=0;
+            while(top<h/2&&alpha(inset,top)<24)top++;
+            while(side<w/2&&alpha(side,inset)<24)side++;
+            if(corner==0)Console.WriteLine("{0}: {1}x{2}, first edge pixels {3}/{4}",stage,w,h,top,side);
+            if(alpha(0,0)>4||Math.Min(top,side)<inset||Math.Max(top,side)>20*dpi.DpiScaleX||
+               Math.Abs(top-side)>2*dpi.DpiScaleX)throw new Exception(stage+" distorted corner "+corner+" ("+top+"/"+side+")");
+        }
+        var brush=border.Background as DrawingBrush;
+        var drawing=brush==null?null:brush.Drawing as DrawingGroup;
+        var texture=drawing==null?null:drawing.Children.OfType<ImageDrawing>().Select(i=>i.ImageSource as BitmapSource).FirstOrDefault();
+        Check(texture!=null&&texture.PixelWidth==w&&texture.PixelHeight==h,stage+" has four round corners and a matching glass texture");
+    }
+    static void MaterialSizes(){
+        // Real frosted pixels without depending on a composed screen or on
+        // the user's transparency settings. Resize at non-integral scale too.
+        var material=tray.Assembly.GetType("PanelGlass+TrayMaterial",true);
+        var appearance=tray.Assembly.GetType("PanelAppearance",true);
+        int count=0;
+        using(var shot=new Drawing.Bitmap(165,52)){
+            using(var g=Drawing.Graphics.FromImage(shot)){
+                g.Clear(Drawing.Color.SteelBlue);
+                g.FillRectangle(Drawing.Brushes.Ivory,80,0,85,52);
+            }
+            foreach(int percent in new[]{0,50,100}){
+                var settings=Activator.CreateInstance(appearance,All,null,new object[]{percent,60},null);
+                var surface=Activator.CreateInstance(material,All,null,new object[]{percent==0?null:shot,Colors.Gray,settings,1d},null);
+                foreach(double scale in new[]{1,1.25,1.5,1.75,2,2.5,3,4}){
+                    foreach(var size in new[]{new Drawing.Size(234,314),new Drawing.Size(315,75),new Drawing.Size(94,194)}){
+                        int w=(int)Math.Round(size.Width*scale),h=(int)Math.Round(size.Height*scale);
+                        var texture=(BitmapSource)Call(surface,"Paint",new Drawing.Size(w,h),scale,false);
+                        if(texture.PixelWidth!=w||texture.PixelHeight!=h||!texture.IsFrozen)throw new Exception("Incorrect native texture size");
+                        var data=new byte[w*h*4];texture.CopyPixels(data,w*4,0);
+                        Func<int,int,byte> a=(x,y)=>data[(y*w+x)*4+3];
+                        if(a(0,0)!=0||a(w-1,0)!=0||a(0,h-1)!=0||a(w-1,h-1)!=0||a(w/2,h/2)<28)
+                            throw new Exception("Empty material or square corner");
+                        int blend=0,limit=(int)(24*scale);
+                        for(int y=0;y<limit;y++)for(int x=0;x<limit;x++){
+                            byte alpha=a(x,y);
+                            if(alpha!=a(y,x)||alpha!=a(w-1-x,y)||alpha!=a(x,h-1-y)||alpha!=a(w-1-x,h-1-y))
+                                throw new Exception("Asymmetric tray edge at "+w+"x"+h);
+                            if(alpha>0&&alpha<220)blend++;
+                        }
+                        if(blend<10*scale)throw new Exception("Missing subpixel edge coverage");
+                        for(int y=limit;y<h-limit;y++)if(a(limit,y)!=a(w/2,h/2))throw new Exception("Unexpected vertical seam");
+                        if(percent==50&&Math.Abs(data[4*(w*(h/2)+w/4)+2]-data[4*(w*(h/2)+3*w/4)+2])<15)
+                            throw new Exception("Lost the original background on resize");
+                        count++;
+                    }
+                }
+            }
+        }
+        Check(count==72,"72 tray textures, 100-400% scaling, 3 opacity settings, smooth symmetric edges and retained backdrop");
+    }
+    static void ColdResize(){
+        var owner=Host(380,30);
+        try{
+            using(var g=Glass(owner)){
+                Call(g,"Preview",IntPtr.Zero);
+                Pump(400);
+                var popup=(Window)Field(g,"window");
+                var dpi=VisualTreeHelper.GetDpi(popup).DpiScaleX;
+                Action<int,int> resize=(w,h)=>Call(g,"UpdateBounds",IntPtr.Zero,
+                    new Drawing.Rectangle(40,54,(int)Math.Round(w*dpi),(int)Math.Round(h*dpi)));
+                resize(234,314);Pump(180);
+                RoundEdges(g,"cold preview to seven rows");
+                var border=(Border)Field(g,"frame");
+                var prior=border.Background;
+                Call(g,"UpdateBounds",IntPtr.Zero,new Drawing.Rectangle(15,38,(int)Math.Round(234*dpi),(int)Math.Round(314*dpi)));
+                Check(prior==border.Background,"moving without resize keeps the same glass");
+                resize(234,74);
+                Check(prior!=border.Background,"old rounded plate removed before the next paint");
+                resize(234,194);resize(234,394);resize(234,234);
+                Pump(180);RoundEdges(g,"rapid row changes");
+                resize(314,74);Pump(180);RoundEdges(g,"compact after display change");
+            }
+        }finally{owner.Close();}
     }
     static void Lifecycle(){
         var owner=Host(380,30);
@@ -264,7 +356,7 @@ internal static class TrayGlassTests {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
         tray=Assembly.LoadFrom(file).GetType("TrayGlass",true);
         Put(null,"store",Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"fixture.png"));
-        try{Frames();Lifecycle();Worker(file);}finally{app.Shutdown();}
+        try{Frames();ColdResize();MaterialSizes();Lifecycle();Worker(file);}finally{app.Shutdown();}
     }
     [STAThread] static int Main(string[] args){
         try{
