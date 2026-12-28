@@ -70,11 +70,15 @@ internal static class IslandTests {
         var version=asm.GetName().Version;
         var same=new Version(version.ToString());
         var next=new Version(version.Major,version.Minor,version.Build+1,0);
-        var previous=new Version(version.Major,version.Minor,Math.Max(0,version.Build-1),0);
+        // When the patch number is zero, clamping it at zero tests the same
+        // version twice. A beta may upgrade to its same-number stable build.
+        var previous=version.Build>0?new Version(version.Major,version.Minor,version.Build-1,0):
+            version.Minor>0?new Version(version.Major,version.Minor-1,0,0):new Version(version.Major-1,0,0,0);
+        Check(previous<version&&next>version,"test versions must straddle the running build");
         bool beta=System.Diagnostics.FileVersionInfo.GetVersionInfo(asm.Location).ProductVersion.Contains("-beta");
         Func<Version,bool,bool> allowed=(v,official)=>(bool)updates.GetMethod("CanUpdate",Flags).Invoke(null,new object[]{version,v,official});
         Check(allowed(same,true)==beta&&!allowed(same,false),"same-version update policy");
-        Check(!allowed(previous,true)&&allowed(next,true)&&allowed(next,false),"upgrade/downgrade");
+        Check(!allowed(previous,true)&&!allowed(previous,false)&&allowed(next,true)&&allowed(next,false),"upgrade/downgrade");
         var t=asm.GetType("IslandOptions",true);
         Func<object> create=()=>Activator.CreateInstance(t,true);
         Func<object,System.Collections.IList> order=o=>(System.Collections.IList)t.GetField("Order",Flags).GetValue(o);
