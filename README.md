@@ -2,9 +2,17 @@
 
 Chino Docker design 为 Windows 10 和 Windows 11 提供桌面 Dock、窗口预览和平板模式。你可以固定常用应用，悬停预览同一应用的多个窗口，也可以通过状态栏管理 Wi-Fi、蓝牙和声音输出。控制中心随壁纸配色。
 
-## v2.3.9 · 修复小托盘边缘变形
+## v2.4.0 正式版 · 退出后恢复 Windows 桌面图标排列
 
 [版本更新](Release-notes.md) · [使用说明](docs/使用说明.md) · [多屏设置](docs/多屏使用说明.md) · [网易云音乐联动](docs/网易云音乐联动说明.md)
+
+开启「桌面图标为 Dock 留白」后，桌面图标会为状态栏和 Dock 留出空间。退出 Dock 或关闭留白时，Chino 会恢复启动前的「自动排列图标」和「将图标与网格对齐」设置，交给 Windows 保存，并在任务栏恢复后复查。
+
+原来开启自动排列的桌面由 Windows 重新排齐。手动排列的桌面保留原有分组和空位。新增图标优先使用空位。显示器断开或可用空间不足时，有些图标可能无法回到原位，程序仍会单独恢复两项开关。
+
+使用 GitHub 更新源时，可在「设置 → 自动更新」中点击「立即检查」，从旧版或 v2.4.0 测试版升级到正式版。
+
+### v2.3.9 · 修复小托盘边缘变形
 
 开机登录或退出全屏游戏后，首次展开右上角小托盘时，边缘有时会弯曲并出现锯齿。现在，托盘会根据实际宽高和显示缩放重新绘制圆角。即使图标分批加载、行数连续变化，边缘也能保持平直，四角保持圆润。
 
@@ -18,7 +26,7 @@ Chino Docker design 为 Windows 10 和 Windows 11 提供桌面 Dock、窗口预�
 
 将鼠标移到任意副屏的底边，即可在那块屏幕上呼出 Dock。所有屏幕共用固定应用、运行窗口和图标顺序。打开「设置 → 桌面与窗口 → 副屏 Dock」可切换为常驻显示或仅在主屏显示。灵动岛、状态栏和通知保留在主屏。
 
-从 v2.3.8 升级时，请选择与原版相同的安装范围。
+覆盖安装时，请选择与旧版相同的安装范围。
 
 ### 资源占用
 
@@ -127,7 +135,7 @@ v2.2.2 默认开启「自动选择 GitHub 下载加速线路」。需要下载�
 
 如果检查版本或获取附件失败，打开「设置 → 自动更新」，点击「一键修复 GitHub 直连」。Dock 会读取正式版信息并试取 Windows ZIP 的实际内容，在本应用内保存可用的官方连接方式。检测涵盖免代理直连、Windows 当前网络设置、GitHub Releases 和附件 API。修复结果会显示在按钮下方。旧版本如果无法联网更新，可以从发行包手动升级到 v2.2.2，后续版本即可使用加速功能。
 
-发布时先构建 Windows ZIP，打包脚本会同时生成 `updates/release.json`。把源码和这份清单提交到仓库，在该提交上创建正式版标签（如 `v2.3.9`），并用清单中的文件名将 Windows ZIP 上传到 Release 的 Assets，设为 Latest。GitHub API 可用时，客户端直接使用其附件摘要。通过公共加速线路查询版本时，客户端还会读取同标签的仓库清单进行核对，依次尝试 GitHub Raw 与 jsDelivr。下载完毕后继续校验 ZIP 的 SHA-256、包内清单、安装程序摘要及版本。
+执行正式版打包脚本后，`outputs/ChinoDock.update` 保存安装程序的版本和 SHA-256，`updates/release.json` 保存 Windows ZIP 的文件名、大小和 SHA-256。发布时，将源码和同一次打包生成的 `updates/release.json` 一并提交，在该提交上创建 `v2.4.0` 标签，上传下表中的原始附件并设为 Latest。请勿勾选预发布。重新压缩 Windows ZIP 会改变摘要。
 
 ## 报告问题
 
@@ -153,19 +161,19 @@ python .\work\package-source.py
 
 打包源码还需要 Python 3.9 或更新版本。安装器依赖 `outputs/` 中的两份 HTML 和 `work/tour/` 中的图片。项目版本同时写在 `work/LumaDock.cs` 和 `work/LumaDock.iss` 中。
 
-| 本地构建文件 | 对应的 GitHub Release 附件名 |
+| 本地构建文件 | GitHub Release 附件名 |
 | --- | --- |
-| `outputs/Chino Docker design-Setup.exe` | `Chino.Docker.design-2.3.9-Setup.exe` |
-| `outputs/Chino Docker design-2.3.9-Windows.zip` | `Chino.Docker.design-2.3.9-Windows.zip` |
-| `outputs/Chino Docker design-2.3.9-GitHub-source.zip` | `Chino.Docker.design-2.3.9-source.zip` |
+| `outputs/Chino Docker design-Setup.exe` | `Chino.Docker.design-2.4.0-Setup.exe` |
+| `outputs/Chino Docker design-2.4.0-Windows.zip` | `Chino.Docker.design-2.4.0-Windows.zip` |
+| `outputs/Chino Docker design-2.4.0-GitHub-source.zip` | `Chino.Docker.design-2.4.0-source.zip` |
 
-每次重建 Windows ZIP 后，使用同一次生成的 `updates/release.json` 和源码包。请保留 Windows ZIP 的原始字节与上表所列附件名，以便旧版客户端验证并下载。
+Windows ZIP 内含安装程序、本地更新索引、两种架构的便携版、使用说明与许可文件。
 
 ## 本机回归测试
 
 可用 `work/tests/test-island-web.ps1 -Engine` 在真实 WebView2 内核运行离线页面测试，用 `work/tests/test-island-doubao.ps1` 和 `work/tests/test-island-dsh.ps1` 检查客户端适配规则。用 work/tests/test-island-client-flow.ps1 可在本地模拟窗口核对输入、草稿保护和连续同题回复。四个脚本都接受 `-Architecture x86` 或 `-Architecture x64`。安装 Playwright 和 Edge 后可用 `node work/tests/IslandChatPageTests.js` 验证十个平台的模拟页面。模拟页面只覆盖控件匹配和收发流程，服务商真实登录与回复需要另行验证。
 
-桌面布局测试在临时目录中模拟 Explorer 的图标坐标。托盘测试会在隔离桌面将加载预览切换到七行图标的窗口尺寸，测量四角的透明度轮廓，并覆盖 100% 到 400% 的多种缩放比例。托盘和任务栏共存测试使用隔离桌面，其中任务栏共存测试也覆盖 Windows 键的窗口判断、按键序列和开始菜单开关。实际键盘与资源管理器的交互仍需实机确认。
+桌面布局测试在临时目录中模拟 Explorer 的图标坐标，覆盖四种排列开关组合、双屏偏移、手动空位、显示器断开、中断恢复和保存失败重试。托盘测试会在隔离桌面将加载预览切换到七行图标的窗口尺寸，测量四角的透明度轮廓，并覆盖 100% 到 400% 的多种缩放比例。托盘和任务栏共存测试使用隔离桌面，其中任务栏共存测试也覆盖 Windows 键的窗口判断、按键序列和开始菜单开关。实际键盘与资源管理器的交互仍需实机确认。
 
 ```powershell
 foreach ($arch in 'x64','x86') {
