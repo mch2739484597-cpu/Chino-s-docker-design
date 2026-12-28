@@ -13,6 +13,13 @@ public static class DockRecovery {
     // A leftover file alone is not permission to restore an older session.
     // The helper keeps this per-session signal alive after the owner exits.
     static EventWaitHandle layout;
+    // The owner's verified options survive a missing or unreadable position
+    // file. The existing private mapping lives until the helper has finished.
+    static MemoryMappedViewAccessor layoutOptions;
+    internal static int LayoutOptions {
+        get{return layoutOptions==null?-1:layoutOptions.ReadInt32(0);}
+        set{if(layoutOptions!=null)layoutOptions.Write(0,value);}
+    }
     internal static bool LayoutArmed {
         get{return layout!=null&&layout.WaitOne(0);}
         set{if(layout!=null){if(value)layout.Set();else layout.Reset();}}
@@ -52,10 +59,12 @@ public static class DockRecovery {
         string token=Guid.NewGuid().ToString("N");
         string name="Local\\ChinoDock.Recovery."+token;
         using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,name+".ready"))
-        using(var response=MemoryMappedFile.CreateNew(name,4))
+        using(var response=MemoryMappedFile.CreateNew(name,8))
         using(var data=response.CreateViewAccessor()){
             try{
                 string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,Helper);
+                layoutOptions=response.CreateViewAccessor(4,4);
+                LayoutOptions=-1;
                 layout=new EventWaitHandle(false,EventResetMode.ManualReset,name+".layout");
                 LaunchFromExplorer(path,"--restore "+pid+" "+token);
                 if(!ready.WaitOne(6500))return false;
@@ -84,6 +93,7 @@ public static class DockRecovery {
                 try{if(!lease.WaitOne(5000))return 3;}catch(AbandonedMutexException){}
                 try{
                     layout=signal;
+                    layoutOptions=response.CreateViewAccessor(4,4,MemoryMappedFileAccess.Read);
                     data.Write(0,Process.GetCurrentProcess().Id);
                     ready.Set();owner.WaitForExit();
                     RunLog.Initialize();
@@ -91,7 +101,10 @@ public static class DockRecovery {
                     try{ShellBars.RestoreAfterExit(pid,undo.WaitOne(0));RunLog.Event("recovery.finished");}
                     catch(Exception error){RunLog.Error("recovery.failed",error);throw;}
                     finally{RunLog.Flush();}
-                }finally{lease.ReleaseMutex();}
+                }finally{
+                    if(layoutOptions!=null){layoutOptions.Dispose();layoutOptions=null;}
+                    lease.ReleaseMutex();
+                }
             }
             return 0;
         }catch(WaitHandleCannotBeOpenedException){return 1;}catch(FileNotFoundException){return 1;}

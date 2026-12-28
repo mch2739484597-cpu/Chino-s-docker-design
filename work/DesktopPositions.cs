@@ -23,9 +23,10 @@ internal sealed class DesktopPositions {
         if(!File.Exists(path))return;
         using(var r=new BinaryReader(File.OpenRead(path))){
             if(r.ReadInt32()!=Format)throw new InvalidDataException();
-            Flags=r.ReadUInt32()&5;
+            Flags=r.ReadUInt32();
+            if((Flags&~5u)!=0)throw new InvalidDataException();
             int count=r.ReadInt32();
-            if(count<0||count>r.BaseStream.Length/19)throw new InvalidDataException();
+            if(count<=0||count>r.BaseStream.Length/19)throw new InvalidDataException();
             for(int i=0;i<count;i++){
                 var id=r.ReadString();
                 var item=new Entry { Screen=r.ReadString(),Offset=new Point(r.ReadInt32(),r.ReadInt32()),
@@ -64,17 +65,99 @@ internal sealed class DesktopPositions {
                 w.Write(pair.Key);w.Write(e.Screen);w.Write(e.Offset.X);w.Write(e.Offset.Y);
                 w.Write(e.Step.X);w.Write(e.Step.Y);w.Write(e.Added);
             }
+            w.Flush();
+            ((FileStream)w.BaseStream).Flush(true);
         }
         if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+    }
+    internal bool SameFrame(DesktopPositions other){
+        return other!=null&&Flags==other.Flags&&SameItems(other.saved.Keys)&&saved.All(pair=>{
+            var a=pair.Value;var b=other.saved[pair.Key];
+            return a.Screen==b.Screen&&a.Offset==b.Offset&&a.Step==b.Step;
+        });
+    }
+    // A second, separate record describes what Dock actually wrote, including
+    // holes left by dragging. It must never become the Windows restore target.
+    // A work-area change can translate and rescale the entire column vertically.
+    // Reject isolated moves and unrelated screens rather than claiming a user's
+    // new manual layout just because the two switches happen to be off.
+    internal bool MatchesDock(DesktopPositions windows,DesktopPositions live){
+        if(Flags!=windows.Flags||!saved.Keys.All(windows.saved.ContainsKey))return false;
+        var common=saved.Keys.Where(live.saved.ContainsKey).ToArray();
+        if(common.Length==0)return false;
+        if(!SameItems(live.saved.Keys)&&(common.Length<3||common.Length*2<Math.Max(saved.Count,live.saved.Count)))return false;
+        bool reflow=false,reflowInvalid=false;
+        int? delta=null;
+        bool exact=true;
+        var rows=new HashSet<int>();
+        foreach(string name in common){
+            var from=saved[name];var to=live.saved[name];
+            if(from.Screen!=to.Screen||from.Offset.X!=to.Offset.X)return false;
+            if(from.Screen!=""){
+                if(from.Offset!=to.Offset)return false;
+                continue;
+            }
+            rows.Add(from.Offset.Y);
+            if(from.Offset.Y!=to.Offset.Y)exact=false;
+            if(from.Step.Y!=to.Step.Y)reflow=true;
+            long shift=to.Offset.Y-(long)Math.Round((double)from.Offset.Y*to.Step.Y/from.Step.Y);
+            if(Math.Abs(shift)>Math.Max(from.Step.Y,to.Step.Y)||delta.HasValue&&Math.Abs(shift-delta.Value)>2)
+                reflowInvalid=true;
+            if(!delta.HasValue)delta=(int)shift;
+        }
+        return rows.Count>0&&(exact||rows.Count>=3&&reflow&&!reflowInvalid);
+    }
+    // Auto-arrange owns the final cells. Its layout can legitimately change
+    // after insertions, deletions, DPI changes or the taskbar coming back.
+    // Manual layouts keep their exact coordinates and intentional empty cells.
+    internal bool MatchesWindows(Dictionary<string,Point> live,Dictionary<string,Rectangle> screens,Point step){
+        if((Flags&1)!=0){
+            // The desktop list reports one pitch for the view. On a smaller
+            // secondary display, exact Windows cells can be closer together.
+            if(live.Values.Distinct().Count()==live.Count&&live.All(pair=>{
+                Entry entry;Rectangle area;
+                return saved.TryGetValue(pair.Key,out entry)&&!entry.Added&&screens.TryGetValue(entry.Screen,out area)&&
+                    area.Contains(pair.Value)&&pair.Value.X-area.Left==entry.Offset.X&&pair.Value.Y-area.Top==entry.Offset.Y;
+            }))return true;
+            var used=new List<Point>();
+            foreach(var point in live.Values){
+                if(!screens.Values.Any(r=>r.Contains(point))||Occupied(used,point,step))return false;
+                used.Add(point);
+            }
+            return true;
+        }
+        var targets=Restore(live,screens,step);
+        if(targets==null)return false;
+        foreach(var pair in live){
+            var target=targets[pair.Key];
+            if((Flags&4)!=0){
+                Entry original;
+                if(!saved.TryGetValue(pair.Key,out original)||original.Added){
+                    // A newly installed shortcut has no pre-Dock position.
+                    // Accept Explorer's own free cell instead of re-snapping it.
+                    if(!screens.Values.Any(r=>r.Contains(pair.Value))||
+                       live.Any(p=>p.Key!=pair.Key&&Near(p.Value,pair.Value,step)))return false;
+                    continue;
+                }
+            }
+            if(pair.Value==target)continue;
+            // With grid snap on, Explorer may round a recovered cell by a
+            // couple of pixels after it redistributes the working area.
+            if((Flags&4)==0||Math.Abs((long)pair.Value.X-target.X)>2||Math.Abs((long)pair.Value.Y-target.Y)>2)return false;
+        }
+        return live.Values.Distinct().Count()==live.Count;
     }
     internal Point ForOrder(string name,Point current,Rectangle primary){
         Entry e;
         if(!saved.TryGetValue(name,out e)||e.Screen!="")return current;
         return new Point(primary.Left+e.Offset.X,primary.Top+e.Offset.Y);
     }
+    static bool Near(Point p,Point q,Point step){
+        return Math.Abs((long)p.X-q.X)*4<step.X*3L&&Math.Abs((long)p.Y-q.Y)*4<step.Y*3L;
+    }
     static bool Occupied(List<Point> used,Point p,Point step){
         // A few pixels of variance are common even for Explorer's own grid.
-        return used.Any(q=>Math.Abs((long)p.X-q.X)*4<step.X*3L&&Math.Abs((long)p.Y-q.Y)*4<step.Y*3L);
+        return used.Any(q=>Near(p,q,step));
     }
     internal Dictionary<string,Point> Restore(Dictionary<string,Point> live,Dictionary<string,Rectangle> screens,Point step){
         var result=new Dictionary<string,Point>(StringComparer.OrdinalIgnoreCase);

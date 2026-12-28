@@ -10,12 +10,17 @@ internal sealed class DesktopLayout {
     [StructLayout(LayoutKind.Sequential)] struct Item { public IntPtr Name; public Point Position; }
     delegate int Plan(IntPtr buffer,int count,uint flags,Point spacing);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
-    [DllImport("LumaGenie.dll",CallingConvention=CallingConvention.Cdecl)] static extern int LayoutDesktop(Plan plan);
+    [DllImport("LumaGenie.dll",CallingConvention=CallingConvention.Cdecl)] static extern int UpdateDesktop(Plan plan,bool restoring,bool save);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+    [DllImport("LumaGenie.dll",CallingConvention=CallingConvention.Cdecl)] static extern int RestoreDesktopFlags(uint flags);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr w,ref Point point);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
-    readonly string backup,disabled;
+    readonly string backup,disabled,dockPlan;
+    int sessionOptions=-1;
+    DesktopPositions lastPlan;
+    bool stopping;
     Dictionary<string,Rectangle> screens;
-    bool restored,initialCapture,captured;
+    bool restored,checkLogonReflow,captured;
     string signature;
     Dictionary<string,Point> beforeMenu;
     IntPtr menuList;
@@ -36,7 +41,7 @@ internal sealed class DesktopLayout {
     }
     void CancelBarChange(){edgeTimer.Stop();edgePositions=null;}
 
-    enum Operation { Layout, Reconcile, Restore, Capture, MenuSnapshot, MenuApply, EdgeSnapshot, EdgeRestore, Verify }
+    enum Operation { Layout, Reconcile, Restore, Capture, MenuSnapshot, MenuApply, EdgeSnapshot, EdgeRestore, Verify, Save }
     [DllImport("user32.dll")]static extern IntPtr SendMessageTimeout(IntPtr w,uint msg,IntPtr wp,IntPtr lp,uint flags,uint timeout,out IntPtr result);
     int nextCheck,lastCount=-1;
     bool dropped;
@@ -55,6 +60,7 @@ internal sealed class DesktopLayout {
         // Legacy desktop-session.bin contains unqualified list coordinates.
         // It cannot safely be interpreted after a monitor change.
         backup=Path.Combine(folder,"desktop-session-v2.bin");disabled=Path.Combine(folder,"desktop-layout.off");
+        dockPlan=Path.Combine(folder,"desktop-dock-v2.bin");
     }
     internal void BeginMenu(){
         CancelMenu();
@@ -67,15 +73,19 @@ internal sealed class DesktopLayout {
         remaining=16;menuTimer.Start();
     }
     internal void CancelMenu(){menuTimer.Stop();beforeMenu=null;menuList=IntPtr.Zero;}
-    internal void CaptureBeforeDock(){
-        // Only the pre-appbar view is a valid baseline. A late Refresh must
-        // never silently adopt a grid that Explorer has already rearranged.
-        captured=false;
-        DockRecovery.LayoutArmed=false;
-        if(!Enabled)return;
-        captured=Apply(DesktopIcons.List(),Operation.Capture);
-        DockRecovery.LayoutArmed=captured;
-        if(!captured)RunLog.Event("desktop.capture.skipped");
+    internal void CaptureBeforeDock(bool atLogon=false){
+        // A rapid disable/re-enable must not replace an unverified Windows
+        // snapshot with the temporary layout left in the live view.
+        if(captured||!Enabled)return;
+        if(DockRecovery.LayoutArmed&&!FinishPending())return;
+        stopping=false;
+        checkLogonReflow=atLogon;
+        sessionOptions=-1;
+        captured=Apply(DesktopIcons.List(),Operation.Capture)&&sessionOptions>=0;
+        if(captured){
+            DockRecovery.LayoutOptions=sessionOptions;
+            DockRecovery.LayoutArmed=true;
+        }else RunLog.Event("desktop.capture.skipped");
     }
     internal void Refresh(bool force=false){
         if(!captured||!Enabled||Control.MouseButtons!=MouseButtons.None)return;
@@ -95,35 +105,63 @@ internal sealed class DesktopLayout {
         }
     }
     internal void StopTracking(){
+        stopping=true;
         CancelMenu();
         CancelBarChange();signature=null;
     }
     internal void Suspend(bool exiting=false){
         StopTracking();
-        if(!captured)return;
+        if(!captured&&!DockRecovery.LayoutArmed)return;
         captured=false;
-        // On shutdown the recovery process verifies after Explorer has
-        // restored its work area. A successful COM call alone is insufficient.
-        if(Enabled&&File.Exists(backup)&&Apply(DesktopIcons.List(),Operation.Restore)&&
-           !exiting&&Apply(DesktopIcons.List(),Operation.Verify)){
-            DockRecovery.LayoutArmed=false;
-            File.Delete(backup);
-        }
+        if(!Enabled)return;
+        // Persist once while Explorer is still available (including logoff).
+        // On process exit the helper keeps ownership through late appbar reflow.
+        if(exiting){
+            RestoreNow();
+            if(!Apply(DesktopIcons.List(),Operation.Save))RunLog.Event("desktop.restore.deferred");
+        }else FinishPending();
+    }
+    void RestoreNow(){
+        if(Apply(DesktopIcons.List(),Operation.Restore))return;
+        // A failed enumeration must not strand the two temporary options.
+        // This path does not persist or mark an incomplete layout as verified.
+        if(sessionOptions<0||(sessionOptions&~5)!=0)return;
+        try{
+            int hr=RestoreDesktopFlags((uint)sessionOptions);
+            RunLog.Event(hr==0?"desktop.restore.options":"desktop.restore.options.pending");
+        }catch(ExternalException){RunLog.Event("desktop.restore.options.pending");}
+    }
+    bool FinishPending(){
+        RestoreNow();
+        if(!Apply(DesktopIcons.List(),Operation.Save))return false;
+        DockRecovery.LayoutArmed=false;
+        Cleanup();
+        return true;
+    }
+    void Cleanup(){
+        try{File.Delete(backup);File.Delete(dockPlan);}
+        catch(IOException){RunLog.Event("desktop.restore.cleanup");}
+        catch(UnauthorizedAccessException){RunLog.Event("desktop.restore.cleanup");}
     }
     internal static void RestoreSession(string folder){
         if(!DockRecovery.LayoutArmed)return;
-        var layout=new DesktopLayout(folder);
-        if(!layout.Enabled||!File.Exists(layout.backup))return;
+        var layout=new DesktopLayout(folder){sessionOptions=DockRecovery.LayoutOptions};
+        if(!layout.Enabled)return;
         var clock=System.Diagnostics.Stopwatch.StartNew();
         if(Settle(()=>layout.Apply(DesktopIcons.List(),Operation.Verify),
-                  ()=>layout.Apply(DesktopIcons.List(),Operation.Restore),System.Threading.Thread.Sleep,()=>clock.ElapsedMilliseconds)){
-            File.Delete(layout.backup);
+                  layout.RestoreNow,System.Threading.Thread.Sleep,()=>clock.ElapsedMilliseconds,
+                  ()=>layout.Apply(DesktopIcons.List(),Operation.Save))){
+            layout.Cleanup();
             RunLog.Event("desktop.restore.verified");
-        }else RunLog.Event("desktop.restore.pending");
+        }else{
+            // Keep the original snapshot for a retry. Never commit a Dock grid.
+            layout.RestoreNow();
+            RunLog.Event("desktop.restore.pending");
+        }
     }
     // Explorer may apply a second work-area change well after two early reads
     // agree. Keep the final two reads for verification, even after a late repair.
-    static bool Settle(Func<bool> verify,Action restore,Action<int> wait,Func<long> elapsed){
+    static bool Settle(Func<bool> verify,Action restore,Action<int> wait,Func<long> elapsed,Func<bool> save){
         int matches=0;
         // Include time spent in COM in the budget. The next process waits up
         // to five seconds for the recovery helper's shell lease.
@@ -132,7 +170,10 @@ internal sealed class DesktopLayout {
             wait((int)Math.Max(80,tick-elapsed()));
             long sample=elapsed();
             if(verify()){
-                if(++matches>=2&&sample>=1800)return true;
+                // A busy Explorer may accept a view change and defer saving.
+                // Read again before retrying. Avoid replaying positions just
+                // because the persistence step was temporarily unavailable.
+                if(++matches>=2&&sample>=1800&&save())return true;
             }else{
                 matches=0;
                 if(tick<=2700&&elapsed()<3400)restore();
@@ -144,17 +185,17 @@ internal sealed class DesktopLayout {
         CancelMenu();
         Directory.CreateDirectory(Path.GetDirectoryName(backup));
         if(Enabled){
-            CancelBarChange();
-            if(captured&&(!Apply(DesktopIcons.List(),Operation.Restore)||!Apply(DesktopIcons.List(),Operation.Verify)))
-                throw new IOException("资源管理器未能还原图标位置。");
+            StopTracking();
+            captured=false;
+            if(DockRecovery.LayoutArmed&&!FinishPending())
+                throw new IOException("资源管理器尚未确认并保存桌面布局。已保留原始记录，请稍后重试。");
             File.WriteAllText(disabled,"");
-            DockRecovery.LayoutArmed=false;
-            if(captured){captured=false;File.Delete(backup);}
         }else{File.Delete(disabled);CaptureBeforeDock();Refresh(true);}
         signature=null;
     }
     bool Apply(IntPtr list,Operation operation){
-        if(list==IntPtr.Zero||!Enabled)return false;
+        bool restoring=operation==Operation.Restore||operation==Operation.Verify||operation==Operation.Save;
+        if(list==IntPtr.Zero||!Enabled||stopping&&!restoring)return false;
         // Both the WPF owner and the headless recovery helper need the
         // physical list origin. Their default DPI contexts need not agree.
         IntPtr previous=IntPtr.Zero;
@@ -174,8 +215,9 @@ internal sealed class DesktopLayout {
         double scale=Math.Max(96u,Desktop.WindowDpi(list))/96.0;
         restored=false;
         try{
-            int hr=LayoutDesktop(delegate(IntPtr buffer,int count,uint flags,Point spacing){
+            int hr=UpdateDesktop(delegate(IntPtr buffer,int count,uint flags,Point spacing){
                 try{
+                    if(stopping&&!restoring)return -1;
                     // Enumerating the shell folder can take time while Explorer
                     // restarts. Reject a partial list or a changed coordinate origin.
                     IntPtr total;
@@ -192,7 +234,7 @@ internal sealed class DesktopLayout {
                 catch(IOException){return -1;}catch(UnauthorizedAccessException){return -1;}
                 catch(InvalidDataException){return -1;}catch(FormatException){return -1;}
                 catch(ArgumentException){return -1;}
-            });
+            },restoring,operation==Operation.Save);
             return operation==Operation.Verify?hr==1&&restored:hr==0;
         }catch(ExternalException){return false;}
     }
@@ -238,9 +280,36 @@ internal sealed class DesktopLayout {
         var grid=GridFor(primary,spacing,scale,items.Length);
         return items.Length>0&&grid!=null&&items.Select((x,i)=>live[x.Key]==grid.At(i)).All(match=>match);
     }
+    // Write this only before a temporary Dock change. The restore file always
+    // contains the original Windows positions, even after several manual drags.
+    int RecordDock(List<Tuple<IntPtr,string,Point>> items,Rectangle area,Point spacing,uint options){
+        var frame=new DesktopPositions(options);
+        var displays=screens??new Dictionary<string,Rectangle>{{"",area}};
+        foreach(var item in items){
+            var p=new Point(Marshal.ReadInt32(item.Item1,IntPtr.Size),Marshal.ReadInt32(item.Item1,IntPtr.Size+4));
+            if(!frame.Remember(item.Item2,p,displays,spacing,false))return -1;
+        }
+        if(!frame.SameFrame(lastPlan)||!File.Exists(dockPlan)){
+            frame.Save(dockPlan);
+            lastPlan=frame;
+        }
+        return 0;
+    }
+    bool StillDock(DesktopPositions original,Dictionary<string,Point> live,Dictionary<string,Rectangle> displays,Point spacing){
+        if(live.Count==0||!File.Exists(dockPlan))return false;
+        var frame=new DesktopPositions(original.Flags);
+        foreach(var pair in live)if(!frame.Remember(pair.Key,pair.Value,displays,spacing,false))return false;
+        try{
+            var temporary=new DesktopPositions(dockPlan,0);
+            return !temporary.SameFrame(original)&&temporary.MatchesDock(original,frame);
+        }catch(InvalidDataException){}catch(EndOfStreamException){}catch(FormatException){}
+        return false;
+    }
     int Arrange(IntPtr buffer,int count,uint flags,Point spacing,Rectangle area,double scale,Operation operation){
-        if(operation==Operation.Verify)restored=false;
-        if(count==0||!Enabled||(operation!=Operation.Capture&&!File.Exists(backup)))return -1;
+        bool verify=operation==Operation.Verify||operation==Operation.Save;
+        if(verify)restored=false;
+        if(count==0&&!verify&&operation!=Operation.Restore)return -1;
+        if(!Enabled||(operation!=Operation.Capture&&!File.Exists(backup)))return -1;
         bool menu=operation==Operation.MenuApply;
         var items=new List<Tuple<IntPtr,string,Point>>();
         int size=Marshal.SizeOf(typeof(Item));
@@ -258,20 +327,24 @@ internal sealed class DesktopLayout {
             foreach(var item in items){
                 if(String.IsNullOrEmpty(item.Item2)||!snapshot.Remember(item.Item2,item.Item3,panels,spacing,false))return -1;
             }
-            initialCapture=true;
             if((flags&5)==0&&File.Exists(backup)){
                 try{
                     var pending=new DesktopPositions(backup,flags);
                     var live=items.ToDictionary(x=>x.Item2,x=>x.Item3,StringComparer.OrdinalIgnoreCase);
-                    if(InterruptedGrid(pending,live,panels,spacing,scale)){
-                        initialCapture=false;
+                    if(InterruptedGrid(pending,live,panels,spacing,scale)||
+                       File.Exists(dockPlan)&&new DesktopPositions(dockPlan,0).MatchesDock(pending,snapshot)){
+                        checkLogonReflow=false;
+                        sessionOptions=(int)pending.Flags;
                         RunLog.Event("desktop.capture.resumed");
                         return 0;
                     }
                 }catch(InvalidDataException){}catch(EndOfStreamException){}catch(FormatException){}
             }
             snapshot.Save(backup);
-            return (int)(flags&5u);
+            File.Delete(dockPlan);
+            lastPlan=null;
+            sessionOptions=(int)snapshot.Flags;
+            return sessionOptions;
         }
         if(operation==Operation.EdgeSnapshot){
             edgePositions=items.Where(x=>area.Contains(x.Item3)).ToDictionary(x=>x.Item2,
@@ -285,6 +358,7 @@ internal sealed class DesktopLayout {
                 Marshal.WriteInt32(item.Item1,IntPtr.Size,area.Left+point.X);
                 Marshal.WriteInt32(item.Item1,IntPtr.Size+4,area.Top+point.Y);
             }
+            if((flags&5u)==0&&sessionOptions>=0)return RecordDock(items,area,spacing,(uint)sessionOptions);
             return (int)(flags&5u);
         }
         if(operation==Operation.MenuSnapshot){
@@ -299,16 +373,23 @@ internal sealed class DesktopLayout {
         if(spacing.X<=0||spacing.Y<=0)return -1;
         var displays=screens??new Dictionary<string,Rectangle>{{"",area}};
         var original=new DesktopPositions(backup,flags);
-        if(operation==Operation.Restore||operation==Operation.Verify){
-            if(!File.Exists(backup))return -1;
-            var targets=original.Restore(items.ToDictionary(i=>i.Item2,i=>i.Item3,StringComparer.OrdinalIgnoreCase),displays,spacing);
-            // The Windows options must be returned even when a disconnected
-            // screen has left too little room for the complete position plan.
-            if(targets==null)return operation==Operation.Restore?(int)original.Flags:-1;
-            if(operation==Operation.Verify){
-                restored=(flags&5u)==original.Flags&&items.All(i=>i.Item3==targets[i.Item2]);
-                return -1;
+        if(!File.Exists(backup)||sessionOptions>=0&&sessionOptions!=(int)original.Flags)return -1;
+        if(operation==Operation.Restore||verify){
+            var live=items.ToDictionary(i=>i.Item2,i=>i.Item3,StringComparer.OrdinalIgnoreCase);
+            bool auto=(original.Flags&1)!=0;
+            bool windows=(flags&5u)==original.Flags&&original.MatchesWindows(live,displays,spacing)&&
+                (!auto||!StillDock(original,live,displays,spacing));
+            if(verify){
+                restored=windows;
+                // A save is read-only as far as position planning is concerned.
+                // Native code rechecks the same view before SaveViewState.
+                return operation==Operation.Save&&restored?(int)original.Flags:-1;
             }
+            // Once Windows owns an automatically arranged view, do not toggle
+            // it off again just to replay coordinates from a different grid.
+            if(windows)return (int)original.Flags;
+            var targets=original.Restore(live,displays,spacing);
+            if(targets==null)return (int)original.Flags;
             foreach(var item in items){
                 var p=targets[item.Item2];
                 Marshal.WriteInt32(item.Item1,IntPtr.Size,p.X);
@@ -318,8 +399,10 @@ internal sealed class DesktopLayout {
         }
         var newcomers=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool existing=File.Exists(backup);
-        if(operation==Operation.Layout&&initialCapture){
-            initialCapture=false;
+        // Only the logon path can mistake a transient shell view for a real
+        // secondary-only arrangement. A regular launch keeps the snapshot.
+        if(operation==Operation.Layout&&checkLogonReflow){
+            checkLogonReflow=false;
             if(items.All(i=>area.Contains(i.Item3))&&original.AllMovedToPrimary(items.Select(i=>i.Item2))){
                 original=new DesktopPositions(original.Flags);
                 existing=false;
@@ -330,7 +413,8 @@ internal sealed class DesktopLayout {
         }
         if(newcomers.Count>0)original.Save(backup);
         if(!existing&&newcomers.Count==0)return -1;
-        items.RemoveAll(x=>!area.Contains(x.Item3));
+        var allItems=items;
+        items=allItems.Where(x=>area.Contains(x.Item3)).ToList();
         if(items.Count==0)return -1;
         var grid=GridFor(area,spacing,scale,items.Count);
         if(grid==null)return -1;
@@ -357,6 +441,6 @@ internal sealed class DesktopLayout {
             Marshal.WriteInt32(item.Item1,IntPtr.Size,pos.X);Marshal.WriteInt32(item.Item1,IntPtr.Size+4,pos.Y);
             index++;
         }
-        return 0;
+        return RecordDock(allItems,area,spacing,original.Flags);
     }
 }
