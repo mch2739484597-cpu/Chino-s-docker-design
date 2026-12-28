@@ -93,32 +93,59 @@ internal static class PanelGlass {
         catch(System.ComponentModel.Win32Exception){return null;}
         catch(ArgumentException){return null;}
     }
-    internal static async System.Threading.Tasks.Task<Brush> TraySurface(Window window,Drawing.Rectangle bounds,Color tint,PanelAppearance appearance,Func<bool> sampled){
-        int w=Math.Max(12,(int)Math.Round(window.Width)),h=Math.Max(12,(int)Math.Round(window.Height));
-        // CopyFromScreen itself can wait for composition. Signal the preview
-        // as soon as the copy is done, without making it wait for the blur.
-        bool light=false;
-        var image=await System.Threading.Tasks.Task.Run(()=>{
+    // Only the unshaped backdrop may be resized. Keeping the rounded plate
+    // from a 165 x 52 preview would stretch its bevel over every new row.
+    internal sealed class TrayMaterial {
+        internal const double Radius=23;
+        readonly PanelAppearance appearance;
+        readonly Color tint;
+        readonly Drawing.Size original;
+        readonly byte[] backdrop;
+        RadialGradientBrush reflection;
+        internal static TrayMaterial Sample(Drawing.Rectangle bounds,Color tint,PanelAppearance appearance,double scale,Func<bool> sampled){
             using(var shot=Capture(bounds,appearance)){
-                // If the preview deadline won, this copy might include our
-                // own icons. In that case use the regular tinted fallback.
-                return Paint(sampled()?shot:null,w,h,tint,true,false,23,false,appearance,out light);
+                // A late copy may contain the preview. Signal the UI before
+                // starting the blur, and discard any copy made past its deadline.
+                return new TrayMaterial(sampled()?shot:null,tint,appearance,scale);
             }
-        });
-        if(new System.Windows.Interop.WindowInteropHelper(window).Handle==IntPtr.Zero)return null;
-        return Finish(window,image,w,h,tint,false,23,appearance,light);
+        }
+        TrayMaterial(Drawing.Bitmap shot,Color tint,PanelAppearance appearance,double scale){
+            this.tint=tint;this.appearance=appearance;
+            if(shot==null)return;
+            original=shot.Size;
+            int diffusion=1+(int)Math.Round((appearance.Frost/5)*scale);
+            backdrop=BackdropPixels(shot,original.Width,original.Height,diffusion);
+        }
+        internal BitmapSource Paint(Drawing.Size size,double scale,out bool light){
+            var scene=backdrop;
+            if(scene!=null&&size!=original){
+                var source=BitmapSource.Create(original.Width,original.Height,96,96,PixelFormats.Bgr32,null,scene,original.Width*4);
+                var scaled=new TransformedBitmap(source,new ScaleTransform((double)size.Width/original.Width,(double)size.Height/original.Height));
+                scene=new byte[size.Width*size.Height*4];
+                scaled.CopyPixels(scene,size.Width*4,0);
+            }
+            return Shade(scene,size.Width,size.Height,tint,true,false,Radius*scale,false,appearance,scale,out light);
+        }
+        internal Brush BrushFor(Window window,BitmapSource image,double scale,bool light){
+            // All sizes share one pointer tracker for the lifetime of this flyout.
+            if(reflection==null)reflection=Reflection(window,appearance.ClearBlend);
+            return Finish(window,image,image.PixelWidth/scale,image.PixelHeight/scale,tint,false,Radius,appearance,light,reflection);
+        }
     }
     static BitmapSource Paint(Drawing.Bitmap shot,int w,int h,Color tint,bool frosted,bool nativeClip,double radius,bool dockMaterial,PanelAppearance appearance,out bool light){
         int diffusion=appearance==null?(frosted?13:6):1+appearance.Frost/5;
+        var scene=shot==null?null:BackdropPixels(shot,w,h,diffusion);
+        return Shade(scene,w,h,tint,frosted,nativeClip,radius,dockMaterial,appearance,1,out light);
+    }
+    static BitmapSource Shade(byte[] scene,int w,int h,Color tint,bool frosted,bool nativeClip,double radius,bool dockMaterial,PanelAppearance appearance,double scale,out bool light){
         double clear=appearance==null?0:appearance.ClearBlend;
         double backdrop=appearance==null?1:appearance.BackdropFraction;
         double legacyDensity=nativeClip?1:dockMaterial?.958:frosted?.987:.94;
         double density=(1-(1-legacyDensity)*backdrop)*(1-clear)+LiquidGlass.BodyOpacity*clear;
-        bool captured=shot!=null;
-        // With no backdrop, every sample is the same transparent black pixel.
-        var scene=captured?BackdropPixels(shot,w,h,diffusion):new byte[4];
-        const double bevel=1.8;
-        double inset=nativeClip?0:1;
+        bool captured=scene!=null;
+        if(!captured)scene=new byte[4];
+        double bevel=1.8*scale;
+        double inset=nativeClip?0:scale;
         radius=Math.Min(radius,Math.Min(w,h)*.5-inset);
         var pixels=new byte[w*h*4];
         double[] dye={tint.B,tint.G,tint.R},average=new double[3];
@@ -155,7 +182,7 @@ internal static class PanelGlass {
                     : (light?Math.Max(0,153-luma):Math.Min(0,99-luma));
                 double alpha=density;
                 double glow=(lift+wash*(1-.65*x/w)*160)*(1-clear);
-                if(depth>=bevel){
+                if(depth>=bevel||length==0){
                     for(int c=0;c<3;c++)pixels[dest+c]=(byte)(Math.Max(0,Math.Min(255,dye[c]+scene[src+c]*transmission+glow))*alpha);
                     pixels[dest+3]=(byte)(255*alpha);
                     continue;
@@ -172,8 +199,8 @@ internal static class PanelGlass {
                 double fill=Math.Max(0,nx*.68+ny*.73);
                 double along=Math.Exp(-Math.Pow((x-.19*w)/(.21*w),2)-Math.Pow(y/(.34*h),2));
                 double opposite=Math.Exp(-Math.Pow((x-.85*w)/(.24*w),2)-Math.Pow((y-h)/(.37*h),2));
-                double spec=Math.Exp(-Math.Pow((depth-.65)/.60,2))*(.09+key*(.23+along*.20)+fill*(.13+opposite*.12));
-                double caustic=Math.Exp(-Math.Pow((depth-1.45)/.75,2))*fill*.10;
+                double spec=Math.Exp(-Math.Pow((depth/scale-.65)/.60,2))*(.09+key*(.23+along*.20)+fill*(.13+opposite*.12));
+                double caustic=Math.Exp(-Math.Pow((depth/scale-1.45)/.75,2))*fill*.10;
                 double mix=normal*normal*.14*backdrop;
                 alpha=nativeClip?1:(density+(.95-density)*normal)*coverage;
                 for(int c=0;c<3;c++){
@@ -187,7 +214,7 @@ internal static class PanelGlass {
         var image=BitmapSource.Create(w,h,96,96,PixelFormats.Pbgra32,null,pixels,w*4);image.Freeze();
         return image;
     }
-    static Brush Finish(FrameworkElement host,BitmapSource image,int w,int h,Color tint,bool nativeClip,double radius,PanelAppearance appearance,bool light){
+    static Brush Finish(FrameworkElement host,BitmapSource image,double w,double h,Color tint,bool nativeClip,double radius,PanelAppearance appearance,bool light,RadialGradientBrush reflection=null){
         double clear=appearance==null?0:appearance.ClearBlend,inset=nativeClip?0:1;
         radius=Math.Min(radius,Math.Min(w,h)*.5-inset);
         var ink=light?new SolidColorBrush(Color.FromRgb(25,31,44)):Brushes.White;
@@ -199,32 +226,38 @@ internal static class PanelGlass {
         var labels=new Style(typeof(TextBlock));labels.Setters.Add(new Setter(TextBlock.ForegroundProperty,ink));host.Resources[typeof(TextBlock)]=labels;
         var drawing=new DrawingGroup();var area=new Rect(0,0,w,h);
         var body=new RectangleGeometry(new Rect(inset,inset,w-2*inset,h-2*inset),radius,radius);
-        var reflection=new RadialGradientBrush(Color.FromArgb(14,230,241,255),Colors.Transparent);
-        reflection.RadiusX=.46;reflection.RadiusY=.14;
-        reflection.RelativeTransform=new RotateTransform(-13,.48,.24);
-        reflection.Center=reflection.GradientOrigin=new Point(.26,.17);
+        if(reflection==null)reflection=Reflection(window,clear,w,h);
         using(var dc=drawing.Open()){
             if(clear>0){
                 var baseGlass=LiquidGlass.BodyBrush();LiquidGlass.TintBody(baseGlass,tint);
                 baseGlass.Opacity=clear;dc.DrawGeometry(baseGlass,null,body);
             }
             dc.DrawImage(image,area);
-            reflection.Opacity=1-clear;
             dc.PushClip(body);dc.DrawRectangle(reflection,null,area);dc.Pop();
             if(clear>0){
                 var rim=LiquidGlass.RimBrush();rim.Opacity=clear;
                 dc.DrawGeometry(null,new Pen(rim,1.2),body);
             }
         }
-        if(window==null||clear>=1)return new DrawingBrush(drawing){Stretch=Stretch.Fill};
+        return new DrawingBrush(drawing){Stretch=Stretch.Fill};
+    }
+    static RadialGradientBrush Reflection(Window window,double clear,double fixedWidth=0,double fixedHeight=0){
+        var reflection=new RadialGradientBrush(Color.FromArgb(14,230,241,255),Colors.Transparent);
+        reflection.RadiusX=.46;reflection.RadiusY=.14;
+        reflection.RelativeTransform=new RotateTransform(-13,.48,.24);
+        reflection.Center=reflection.GradientOrigin=new Point(.26,.17);
+        reflection.Opacity=1-clear;
+        if(window==null||clear>=1)return reflection;
         var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(45)};
         timer.Tick+=(s,e)=>{
+            double w=fixedWidth>0?fixedWidth:window.ActualWidth,h=fixedHeight>0?fixedHeight:window.ActualHeight;
+            if(!window.IsVisible||w<=0||h<=0)return;
             var p=window.PointFromScreen(new Point(System.Windows.Forms.Cursor.Position.X,System.Windows.Forms.Cursor.Position.Y));
             var spot=new Point(.23+.28*Math.Max(0,Math.Min(1,p.X/w)),.14+.24*Math.Max(0,Math.Min(1,p.Y/h)));
             if((spot-reflection.Center).Length>.004)reflection.Center=reflection.GradientOrigin=spot;
         };
         if(window.IsLoaded)timer.Start();else window.Loaded+=(s,e)=>timer.Start();window.Closed+=(s,e)=>timer.Stop();
-        return new DrawingBrush(drawing){Stretch=Stretch.Fill};
+        return reflection;
     }
 
     internal static Brush ControlFill(bool accent){

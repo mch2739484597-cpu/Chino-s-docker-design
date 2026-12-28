@@ -34,7 +34,7 @@ internal sealed partial class TrayGlass : IDisposable {
     readonly Border hover=new Border{CornerRadius=new CornerRadius(8),Background=PanelGlass.ControlFill(false),Visibility=Visibility.Hidden};
     readonly DispatcherTimer timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(32)};
     readonly Stopwatch age=Stopwatch.StartNew();
-    readonly double dpi;
+    double dpi;
     bool disposed,closing,busy,first=true,revealing;
     long nextScan,lastComplete;
     int layoutVersion;
@@ -155,29 +155,70 @@ internal sealed partial class TrayGlass : IDisposable {
         int top=Math.Max(monitor.Top,Math.Min((int)p.Y,monitor.Bottom-height));
         return new Drawing.Rectangle(left,top,width,height);
     }
+    Drawing.Rectangle surface;
+    PanelGlass.TrayMaterial material;
+    Brush fallback;
+    bool painting;
     void View(Drawing.Rectangle rect){
+        bool resize=surface.Size!=rect.Size;
+        surface=rect;
         if(window==null){
             window=new Window{Title="Chino Docker design 托盘",Owner=HostWindow,ShowActivated=false,ShowInTaskbar=false,Topmost=true,
                 ResizeMode=ResizeMode.NoResize,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent};
-            window.Closed+=(s,e)=>{disposed=true;timer.Stop();if(!closing)ReleaseNative();};
+            window.Closed+=(s,e)=>{disposed=true;timer.Stop();material=null;if(!closing)ReleaseNative();};
+            window.DpiChanged+=(s,e)=>{
+                if(!Active||dpi==e.NewDpi.DpiScaleX)return;
+                dpi=e.NewDpi.DpiScaleX;
+                window.Dispatcher.BeginInvoke(new Action(()=>{
+                    if(Active){PlaceSurface();RefreshMaterial();}
+                }),DispatcherPriority.Loaded);
+            };
         }
-        window.Width=rect.Width/dpi;window.Height=rect.Height/dpi;window.Left=rect.X/dpi;window.Top=rect.Y/dpi;
-        if(frame!=null)return;
-        frame=new Border{CornerRadius=new CornerRadius(23),Background=new SolidColorBrush(Color.FromArgb(238,tint.R,tint.G,tint.B))};
-        cells.Children.Add(hover);
-        frame.Child=grid=new Grid{Children={cells,art}};window.Content=new Grid{Children={frame}};
-        RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.Linear);
-        var h=new WindowInteropHelper(window).EnsureHandle();
-        Desktop.SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x08000080);
-        HwndSource.FromHwnd(h).AddHook(ShellBars.NoActivateOnClick);
-        PrepareMaterial(rect);
+        PlaceSurface();
+        if(frame==null){
+            fallback=new SolidColorBrush(Color.FromArgb(238,tint.R,tint.G,tint.B));
+            frame=new Border{CornerRadius=new CornerRadius(PanelGlass.TrayMaterial.Radius),Background=fallback};
+            cells.Children.Add(hover);
+            frame.Child=grid=new Grid{Children={cells,art}};window.Content=new Grid{Children={frame}};
+            RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.Linear);
+            var h=new WindowInteropHelper(window).EnsureHandle();
+            Desktop.SetWindowLong(h,-20,Desktop.GetWindowLong(h,-20)|0x08000080);
+            HwndSource.FromHwnd(h).AddHook(ShellBars.NoActivateOnClick);
+        }
+        if(resize)RefreshMaterial();
     }
-    async void PrepareMaterial(Drawing.Rectangle rect){
+    void PlaceSurface(){
+        window.Width=surface.Width/dpi;window.Height=surface.Height/dpi;
+        window.Left=surface.X/dpi;window.Top=surface.Y/dpi;
+    }
+    async void RefreshMaterial(){
+        // Use the vector border immediately. Never let Stretch.Fill deform
+        // an old bitmap, including for a single frame while repainting.
+        frame.Background=fallback;
+        if(painting)return;
+        painting=true;
         try{
-            var material=await PanelGlass.TraySurface(window,rect,tint,PanelAppearance.Read(GlassPanel.Tray),()=>sampled.TrySetResult(true));
-            if(Active&&material!=null)frame.Background=material;
+            if(material==null){
+                var initial=surface;double initialScale=dpi;
+                var appearance=PanelAppearance.Read(GlassPanel.Tray);
+                var sampledMaterial=await Task.Run(()=>PanelGlass.TrayMaterial.Sample(initial,tint,appearance,initialScale,()=>sampled.TrySetResult(true)));
+                if(!Active)return;
+                material=sampledMaterial;
+            }
+            // Coalesce repeated Explorer row/DPI changes into one worker.
+            // Recheck after the await so late previews cannot win the race.
+            while(Active){
+                var size=surface.Size;double scale=dpi;bool light=false;
+                var source=material;
+                var image=await Task.Run(()=>source.Paint(size,scale,out light));
+                if(!Active)return;
+                if(size!=surface.Size||scale!=dpi)continue;
+                frame.Background=source.BrushFor(window,image,scale,light);
+                return;
+            }
         }catch(ArgumentException){}catch(System.ComponentModel.Win32Exception){}catch(InvalidOperationException){}
-        finally{sampled.TrySetResult(false);}
+        catch(NotSupportedException){}catch(COMException){}
+        finally{painting=false;sampled.TrySetResult(false);}
     }
     async void Reveal(){
         if(revealing||window.IsVisible||!Active)return;
