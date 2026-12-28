@@ -15,9 +15,9 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows.Media.Animation;
 
-[assembly:System.Reflection.AssemblyVersion("2.3.9.0")]
-[assembly:System.Reflection.AssemblyFileVersion("2.3.9.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.3.9")]
+[assembly:System.Reflection.AssemblyVersion("2.4.0.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.4.0.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.4.0")]
 [assembly:System.Reflection.AssemblyTitle("Chino Docker design")]
 [assembly:System.Reflection.AssemblyProduct("Chino Docker design")]
 
@@ -120,7 +120,7 @@ internal sealed partial class Dock : Window {
     readonly Dictionary<string,ImageSource> icons=new Dictionary<string,ImageSource>(StringComparer.OrdinalIgnoreCase);
     readonly string folder=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LumaDock");
     readonly DispatcherTimer refresh=new DispatcherTimer {Interval=TimeSpan.FromSeconds(1)};
-    bool animating,refreshing,closing;
+    bool animating,refreshing,closing,launchedAtLogon;
     readonly Stopwatch animationClock=new Stopwatch();
     string signature=null,tileLayout;
     ContextMenu activeDockMenu;
@@ -546,7 +546,7 @@ internal sealed partial class Dock : Window {
             if(guardReady)ShellBars.SetTaskbarMode(false,false);
             if(recoveryIcon!=null)recoveryIcon.Dispose();
             if(desktopIcons!=null){desktopIcons.Dispose();desktopIcons=null;}
-            if(desktopLayout!=null&&Enabled(DockFeature.Dock))desktopLayout.Suspend(guardReady);
+            if(desktopLayout!=null)desktopLayout.Suspend(guardReady);
             if(settingsWindow!=null)settingsWindow.Close();
             if(island!=null)island.Close();
             if(status!=null)status.Close();
@@ -561,6 +561,10 @@ internal sealed partial class Dock : Window {
             throw new InvalidOperationException("桌面恢复进程尚未就绪，请重启 Dock 后再启用此选项。");
         if(!first)DockSettings.Save(next);
         features=next;
+        // Capture Explorer before overlays, appbars or taskbar changes can
+        // cause a work-area reflow.
+        if(Enabled(DockFeature.Dock)&&desktopLayout!=null&&(first||(prior&DockFeature.Dock)==0))
+            desktopLayout.CaptureBeforeDock(first&&launchedAtLogon);
         if(!preview&&guardReady)shortcutArrows.Enable(Enabled(DockFeature.HideShortcutArrows));
         DockSettings.FollowWindowsMotion=Enabled(DockFeature.FollowWindowsMotion);
         if(status!=null&&((prior^next)&DockFeature.FollowWindowsMotion)!=0)status.RefreshBottomMotion();
@@ -575,7 +579,6 @@ internal sealed partial class Dock : Window {
             windowEvents=new WindowEvents(Dispatcher,MinimizeTarget);
             windowEvents.WindowMinimized=RememberMinimized;
         }
-        if(dock&&desktopLayout!=null&&(first||(prior&DockFeature.Dock)==0))desktopLayout.CaptureBeforeDock();
         bool merged=dock&&top&&Enabled(DockFeature.BottomBar);
         bool barAreaChange=first||((prior^next)&(DockFeature.Bar|DockFeature.AutoHideBar|DockFeature.BottomBar))!=0||
             (top&&Enabled(DockFeature.BottomBar)&&((prior^next)&DockFeature.Dock)!=0);
@@ -1987,7 +1990,7 @@ internal sealed partial class Dock : Window {
             var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
             if(!preview)app.DispatcherUnhandledException+=(s,e)=>{RunLog.Error("dispatcher.unhandled",e.Exception);RunLog.Flush();};
             GlassScroll.Apply(app.Resources,false);
-            var dock=new Dock(preview);app.MainWindow=dock;
+            var dock=new Dock(preview){launchedAtLogon=logon};app.MainWindow=dock;
             if(preview){var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};timer.Tick+=(s,e)=>{
                 timer.Stop();dock.Animate();dock.OpenLauncher();dock.launcher.UpdateLayout();
                 bool ok=dock.tiles.Count>=6 && dock.launcher.IsVisible && dock.ContextMenu.Items.Count>=5 && dock.island.IsVisible;

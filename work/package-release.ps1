@@ -1,10 +1,18 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$Beta)
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$outputDir = Join-Path (Split-Path $PSScriptRoot) 'outputs'
+$docsDir = Join-Path (Split-Path $PSScriptRoot) 'outputs'
+$outputDir = $docsDir
 $product = 'Chino Docker design'
 $definition = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'LumaDock.iss')
 $version = [version](($definition -match '^VersionInfoVersion=')[0].Substring('VersionInfoVersion='.Length))
 $release = $version.ToString(3)
+$productVersion = ($definition -match '^VersionInfoProductTextVersion=')[0].Substring('VersionInfoProductTextVersion='.Length)
+if ($Beta) {
+    if ($productVersion -cnotmatch ('^' + [regex]::Escape($release) + '-beta(?:\.\d+)?$')) { throw 'Expected a matching beta product version' }
+    $release = $productVersion
+    $outputDir = Join-Path $docsDir "v$release"
+} elseif ($productVersion -ne $release) { throw 'This build is not a stable release. Use -Beta for a test package.' }
 $installer = "$product-Setup.exe"
 $setup = Get-Item -LiteralPath (Join-Path $outputDir $installer)
 if ($setup.VersionInfo.ProductVersion.Trim() -ne $release -or [version]$setup.VersionInfo.FileVersion.Trim() -ne $version) { throw 'Installer version mismatch' }
@@ -20,12 +28,18 @@ function Get-FileSha256([string]$path) {
 }
 $hash = Get-FileSha256 $setup.FullName
 $index = Join-Path $outputDir 'ChinoDock.update'
-$tempIndex = "$index.tmp"
-[IO.File]::WriteAllLines($tempIndex, @($version.ToString(), $hash), [Text.Encoding]::ASCII)
-Move-Item -LiteralPath $tempIndex -Destination $index -Force
+# A local update index contains only a numeric version. Older clients would
+# otherwise treat a private beta as a stable update from a shared folder.
 $files = [ordered]@{}
-foreach ($name in @($installer, 'ChinoDock.update', "$product 使用说明.html", "$product 功能导览.html")) {
-    $files[$name] = Join-Path $outputDir $name
+$files[$installer] = $setup.FullName
+if (!$Beta) {
+    $tempIndex = "$index.tmp"
+    [IO.File]::WriteAllLines($tempIndex, @($version.ToString(), $hash), [Text.Encoding]::ASCII)
+    Move-Item -LiteralPath $tempIndex -Destination $index -Force
+    $files['ChinoDock.update'] = $index
+}
+foreach ($name in @("$product 使用说明.html", "$product 功能导览.html")) {
+    $files[$name] = Join-Path $docsDir $name
 }
 $root = Split-Path $PSScriptRoot
 foreach ($name in @('LICENSE','THIRD-PARTY-NOTICES.md','Release-notes.md','docs/使用说明.md','docs/多屏使用说明.md','docs/网易云音乐联动说明.md')) { $files[$name] = Join-Path $root $name }
@@ -66,6 +80,8 @@ try {
     Move-Item -LiteralPath $staging -Destination $target -Force
 } finally { if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging } }
 "Verified $($files.Count) files in $target"
+
+if ($Beta) { return } # Keep the last official update descriptor untouched.
 
 # Pin the release ZIP to the tagged source tree for clients whose GitHub API is unreachable.
 $manifestDir = Join-Path $root 'updates'
